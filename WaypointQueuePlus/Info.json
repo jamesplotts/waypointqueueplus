@@ -1,0 +1,14 @@
+{
+  "identifier": "jamesplotts/waypointqueueplus",
+  "version": "__VERSION__",
+  "name": "Waypoint Queue Plus",
+  "author": "jamesplotts",
+  "url": "https://github.com/jamesplotts/waypointqueueplus",
+  "description": "Expanded fork of PrinceOfPluto's Waypoint Queue with compact UI, smart detour rerouting, queue pause and history, load-status and brake-pipe orders, and two-way Conductor cooperation.",
+  "license": "MIT",
+  "assemblies": ["WaypointQueuePlus.dll"],
+  "dependencies": {
+    "required": ["rr/game >=0.6.3"],
+    "incompatible": ["princeofpluto/waypointqueue"]
+  }
+}

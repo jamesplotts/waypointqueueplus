@@ -1,0 +1,55 @@
+# Waypoint Queue Plus
+
+An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) for Railroader 0.6.3+, adding a cleaner compact UI, smart detour rerouting, queue pause and history, load-status and brake-pipe orders, and two-way cooperation with [Conductor](https://github.com/jamesplotts/conductor).
+
+> **Note:** Waypoint Queue Plus replaces `princeofpluto/waypointqueue` (`Info.json` marks them incompatible) and automatically loads your existing Waypoint Queue save data, saved routes, settings, and keybindings. Disable or remove the original Waypoint Queue before enabling Waypoint Queue Plus.
+
+## What's New Over Waypoint Queue 2.2.2
+
+### Window & UI
+- **Compact, collapsible waypoint cards:** Queued waypoints #2+ collapse to a clean single-line summary (powered by automatic unnamed-waypoint descriptions like *"Couple with RFP 200547 at Sylva Coal & Lumber"*) with `▸`/`▾` toggles and **Expand / Compact** in the header.
+- **Active-queues switcher:** Switch directly between any locomotives that have queued waypoints (with count and `[Paused]`, `[Yielding]`, `[ERR]` indicators) from the top of the Waypoints window.
+- **In-world queued waypoint markers:** Highlights queued waypoint positions on the track for the selected locomotive (toggleable in Settings or the header menu).
+- **Route distance, ETA, and reversal warning:** Shows remaining distance and rough ETA on the active waypoint, plus an amber reversal indicator with a one-click **Reroute** button when Auto Engineer plans reversals.
+- **Inline error recovery:** **Retry**, **Skip**, **Reroute**, and **Details** buttons right on the waypoint card when an error pauses execution.
+- **Consist cut preview:** Uncouple steps preview which cars in the current consist match the cut before the train arrives.
+- **Quick workflow actions:** **Add industry track…** (searchable picker without moving the camera), **Save queue as route…**, **Append saved route…**, **Duplicate waypoint**, **Reverse queue order**, and a collapsible **Recent history** log per locomotive.
+
+### Operations & Routing
+- **Pause / Resume & Hold after current:** Pause any locomotive's queue without losing its waypoints, or check **Hold after current** to stop automatically after waypoint #1 completes. Optional setting makes the vanilla **Stop** button pause instead of deleting waypoint #1.
+- **Smart detour auto-reroute:** When Auto Engineer locks in a multi-reversal detour around a moving train that was temporarily blocking the main, WQP automatically reroutes once the direct track clears (only when a strictly cleaner path opens).
+- **Uncouple by load status:** Cut or pickup/dropoff **Loaded cars**, **Empty cars**, or **Completed waybills**.
+- **Wait until brake pipe charged:** Hold after coupling until the consist's brake pipe reaches your target pressure (default 65 psi, configurable 45–85 psi) with live PSI status.
+
+### Two-Way Cooperation with Conductor
+- **Aware Waypoints window:** Selecting a Conductor-driven engine shows its live Conductor status with **Open Conductor** and **Pause & Queue Orders** (which pauses Conductor, lets you queue custom switching/detour steps, and automatically resumes Conductor when the queue finishes).
+- **Freight yields to Conductor trains:** Optional **Yield to Conductor** toggle lets freight trains take a passing siding for oncoming Conductor passenger trains (and Conductor 0.2.20+ holds the main when it sees a WQP freight yielding for it).
+- **Wait for Conductor train:** Hold at a waypoint until a chosen Conductor train (or any Conductor train) passes.
+- **Start Conductor after waypoint:** Hand off an assembled train directly to Conductor at the end of a queue or route.
+- **Custom overnight layup & morning startup routes (with Conductor 0.2.20+):** Pick any saved WQP route as a Conductor train's **Layup Route (WQP)** or **Startup Route (WQP)** under Conductor's **Lay Up Overnight** section.
+
+### Fixes Included
+- Records junction turns and plans posed waypoints on `Graph.Shared.Current` (fixes 0.6.3 posed-waypoint placement refusals on disabled/unbuilt branches).
+- Eliminates `Cannot RebuildWithScroll on WaypointWindow with a null custom window` log spam when clicking cars while the Waypoints window is closed.
+- Fixes `RouteManagerWindow` null-window guard and makes route search case-insensitive across both route name and section.
+- Eliminates duplicate `CancelActiveOrders` calls on waypoint completion.
+
+## Installation
+
+1. In Railroader, enable **Preferences > Features > Experimental > Allow Unsafe DLL Mods**.
+2. Disable or uninstall the original **Waypoint Queue** mod (`princeofpluto/waypointqueue`).
+3. Install `WaypointQueuePlus_<version>.zip` with [Switchyard](https://github.com/jamesplotts/switchyard) (or unzip into `Documents/Railroader/Mods/`).
+4. Enable **Waypoint Queue Plus** on the main menu's **Mods** screen.
+
+## Credits & License
+
+Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **PrinceOfPluto** (MIT License). Waypoint Queue Plus additions by **jamesplotts** (MIT License). Uses Harmony by Andreas Pardeike (MIT License). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+## Changelog
+
+### 0.1.0 (2026-12-16)
+- Initial release of Waypoint Queue Plus, forked from Waypoint Queue 2.2.2 (with 0.6.3 posed-waypoint turn fixes and automatic unnamed-waypoint descriptions).
+- Added compact collapsible waypoint cards, active-queues locomotive switcher, in-world queued waypoint markers, route distance/ETA/reversal warnings, inline error recovery, consist cut preview, duplicate waypoint, reverse queue, save/append route modals, searchable industry track picker, and recent completed history.
+- Added queue Pause/Resume, Hold after current, optional Stop-button pause mode, Smart detour auto-reroute, Uncouple by load status (Loaded / Empty / Completed waybills), and Wait until brake pipe charged.
+- Added full two-way Conductor cooperation: Conductor status banner with Pause & Queue (auto-resume), freight yields to oncoming Conductor trains, Wait for Conductor train to pass, Start Conductor after waypoint, and `WaypointQueuePlusApi` for Conductor's meet look-ahead and custom layup/startup routes.
+- Fixed `WaypointWindow` null-window rebuild spam, `RouteManagerWindow` null guard and case-insensitive search, and duplicate `CancelActiveOrders` calls.
