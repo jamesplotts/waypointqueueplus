@@ -297,6 +297,8 @@ namespace WaypointQueue.UI
                             row.Spacer(6f);
                             row.AddButtonCompact("Load route...", () => PresentAppendRouteModal(selectedLocomotive));
                         }
+                        row.Spacer(6f);
+                        row.AddButtonCompact("Settings", () => ModLocator.Loader.ModSettingsWindow.Toggle());
                         row.Spacer();
                     });
                     BuildHistorySection(builder, selectedLocomotive.id);
@@ -383,6 +385,7 @@ namespace WaypointQueue.UI
                             WaypointQueueController.Shared.ReverseQueue(selectedLocomotive.id));
                     }
                     AddOpt(new("Refresh", "Forces a refresh of the waypoint window"), () => RebuildWithScroll());
+                    AddOpt(new("Settings...", "Open Waypoint Queue Plus settings"), () => ModLocator.Loader.ModSettingsWindow.Toggle());
                     AddOpt(new("Delete all", "Deletes all waypoints"), () => PresentDeleteAllModal(selectedLocomotive));
 
                     headerBuilder.AddOptionsDropdown(options, (int value) =>

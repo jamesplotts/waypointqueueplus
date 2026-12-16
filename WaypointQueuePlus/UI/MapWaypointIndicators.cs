@@ -140,7 +140,10 @@ namespace WaypointQueue.UI
                     CreatePinMarker(tc.locomotiveMapIconPrefab, loco, state, wp, i, gamePos, yielding);
                 }
 
-                BuildOrderLine(loco, tc.locomotiveMapIconPrefab.gameObject.layer);
+                if (ModLocator.Settings.ShowMapOrderLine)
+                {
+                    BuildOrderLine(loco, tc.locomotiveMapIconPrefab.gameObject.layer);
+                }
             }
             catch (Exception ex)
             {
@@ -174,8 +177,13 @@ namespace WaypointQueue.UI
                     img.overrideSprite = null;
                     img.color = pinColor;
                     img.preserveAspect = true;
+                    img.enabled = true;
                     var rt = img.rectTransform;
-                    rt.sizeDelta = new Vector2(30f, 30f);
+                    rt.anchorMin = new Vector2(0.5f, 0.5f);
+                    rt.anchorMax = new Vector2(0.5f, 0.5f);
+                    rt.pivot = new Vector2(0.5f, 0.5f);
+                    rt.anchoredPosition = Vector2.zero;
+                    rt.sizeDelta = new Vector2(64f, 64f);
                 }
                 else
                 {
@@ -188,10 +196,14 @@ namespace WaypointQueue.UI
             TMP_Text tmp = icon.GetComponentInChildren<TMP_Text>(true);
             if (tmp != null)
             {
-                tmp.color = new Color(0.10f, 0.10f, 0.10f, 1f);
+                tmp.color = new Color(0.08f, 0.08f, 0.08f, 1f);
                 tmp.fontStyle = FontStyles.Bold;
-                tmp.fontSize = index >= 9 ? 13f : 15f;
+                tmp.fontSize = index >= 9 ? 28f : 34f;
                 tmp.alignment = TextAlignmentOptions.Center;
+                tmp.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
+                tmp.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                tmp.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+                tmp.rectTransform.sizeDelta = new Vector2(64f, 64f);
                 tmp.rectTransform.anchoredPosition = Vector2.zero;
                 tmp.rectTransform.localRotation = Quaternion.identity;
             }

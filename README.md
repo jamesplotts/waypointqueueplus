@@ -47,6 +47,10 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.1.3 (2026-12-16)
+- Turned off the straight connecting order line on the Map by default (now an optional setting under **Waypoint Queue Plus Settings → Waypoint list**) and made the numbered circular map waypoint pins larger and easier to read across zoom levels.
+- Added a direct **Settings** shortcut in the Waypoints window (both in the header `⋯` menu and on the empty-queue screen) in addition to **Company → Settings → Waypoint Queue Plus**.
+
 ### 0.1.2 (2026-12-16)
 - Added numbered, color-coded waypoint markers (`1`, `2`, `3`…) and a live connecting order line (`Loco → 1 → 2 → …`) on the Map window for the currently selected locomotive. Click any map marker to jump the camera to that waypoint (with a description toast), or Shift-click to open and expand it in the Waypoints window. Toggleable in Settings and the Waypoints header menu.
 

@@ -182,7 +182,20 @@ namespace WaypointQueue.UI
                     MapWaypointIndicators.Shared?.Refresh();
                 });
                 row.Spacer(8f);
-                row.AddLabel("Show numbered waypoint markers and order line on the Map for the selected locomotive");
+                row.AddLabel("Show numbered waypoint markers on the Map for the selected locomotive");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.ShowMapOrderLine, (bool val) =>
+                {
+                    Settings.ShowMapOrderLine = val;
+                    Save();
+                    MapWaypointIndicators.Shared?.Refresh();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Draw connecting order line between map waypoint markers");
             });
         }
 

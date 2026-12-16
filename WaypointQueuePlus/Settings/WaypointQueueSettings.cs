@@ -74,8 +74,11 @@ namespace WaypointQueue.Settings
         // Highlight queued waypoint locations on the track for the selected locomotive
         public bool ShowQueuedWaypointMarkers = true;
 
-        // Show numbered waypoint pins & order line on the Map window for the selected locomotive
+        // Show numbered waypoint pins on the Map window for the selected locomotive
         public bool ShowMapWaypointIndicators = true;
+
+        // Draw a straight connecting line between map waypoint pins (off by default)
+        public bool ShowMapOrderLine = false;
 
         // Automatically reroute when an active route with reversals has a cleaner/direct path open up
         public bool SmartDetourReroute = true;
