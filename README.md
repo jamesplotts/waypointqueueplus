@@ -47,6 +47,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.1.1 (2026-12-16)
+- Added a native-styled Waypoint Queue button directly to the right of the Stop/Clear Waypoint button in the bottom-left AE Waypoint HUD panel, with a live queued-waypoint count badge (and `C` indicator when managed by Conductor) and hover tooltip.
+
 ### 0.1.0 (2026-12-16)
 - Initial release of Waypoint Queue Plus, forked from Waypoint Queue 2.2.2 (with 0.6.3 posed-waypoint turn fixes and automatic unnamed-waypoint descriptions).
 - Added compact collapsible waypoint cards, active-queues locomotive switcher, in-world queued waypoint markers, route distance/ETA/reversal warnings, inline error recovery, consist cut preview, duplicate waypoint, reverse queue, save/append route modals, searchable industry track picker, and recent completed history.

@@ -164,6 +164,7 @@ namespace WaypointQueue
         {
             ModLocator.Settings.Save();
 
+            Patches.PatchWaypointQueueHudButton.Cleanup();
             HarmonyInstance.UnpatchAll(ModContext.ModIdentifier);
 
             if (Instance != null) UnityEngine.Object.DestroyImmediate(Instance.gameObject);
