@@ -171,6 +171,19 @@ namespace WaypointQueue.UI
                 row.Spacer(8f);
                 row.AddLabel("Highlight queued waypoint locations on the track for the selected locomotive");
             });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.ShowMapWaypointIndicators, (bool val) =>
+                {
+                    Settings.ShowMapWaypointIndicators = val;
+                    Save();
+                    MapWaypointIndicators.Shared?.Refresh();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Show numbered waypoint markers and order line on the Map for the selected locomotive");
+            });
         }
 
         private void BuildRoutingAndConductorSection(UIPanelBuilder builder)

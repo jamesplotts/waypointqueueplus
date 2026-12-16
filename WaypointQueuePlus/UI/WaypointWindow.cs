@@ -229,6 +229,16 @@ namespace WaypointQueue.UI
             }
         }
 
+        public void ExpandAndShowWaypoint(string waypointId)
+        {
+            if (!string.IsNullOrEmpty(waypointId))
+            {
+                _collapsedWaypointIds.Remove(waypointId);
+                _expandedWaypointIds.Add(waypointId);
+            }
+            Show();
+        }
+
         public void Show()
         {
             ModLocator.Loader.LogDebug($"Rebuilding and showing waypoint panel");
@@ -344,11 +354,18 @@ namespace WaypointQueue.UI
                         _carService.TogglePeriodicRerouteForLoco(selectedLocomotive);
                         headerBuilder.Rebuild();
                     });
-                    AddOpt(new(ModLocator.Settings.ShowQueuedWaypointMarkers ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Show queue markers", "Highlight queued waypoints on track"), () =>
+                    AddOpt(new(ModLocator.Settings.ShowQueuedWaypointMarkers ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Show track markers", "Highlight queued waypoints on the track"), () =>
                     {
                         ModLocator.Settings.ShowQueuedWaypointMarkers = !ModLocator.Settings.ShowQueuedWaypointMarkers;
                         ModLocator.Settings.Save();
                         QueueOverlayController.Shared?.Refresh();
+                        headerBuilder.Rebuild();
+                    });
+                    AddOpt(new(ModLocator.Settings.ShowMapWaypointIndicators ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Show map markers", "Show numbered waypoint pins and order line on the Map"), () =>
+                    {
+                        ModLocator.Settings.ShowMapWaypointIndicators = !ModLocator.Settings.ShowMapWaypointIndicators;
+                        ModLocator.Settings.Save();
+                        MapWaypointIndicators.Shared?.Refresh();
                         headerBuilder.Rebuild();
                     });
                     AddOpt(new("Add industry track...", "Append a waypoint for an industry track without moving the camera"), () =>

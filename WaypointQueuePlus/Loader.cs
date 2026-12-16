@@ -25,6 +25,7 @@ namespace WaypointQueue
         public ModSettingsWindow ModSettingsWindow { get; private set; }
         internal WaypointPreviewer WaypointPreviewer { get; private set; }
         internal QueueOverlayController QueueOverlayController { get; private set; }
+        internal MapWaypointIndicators MapWaypointIndicators { get; private set; }
 
         internal ServiceProvider ServiceProvider { get; private set; }
 
@@ -88,6 +89,7 @@ namespace WaypointQueue
                 ModSettingsWindow = waypointQueueGO.AddComponent<ModSettingsWindow>();
                 WaypointPreviewer = waypointQueueGO.AddComponent<WaypointPreviewer>();
                 QueueOverlayController = waypointQueueGO.AddComponent<QueueOverlayController>();
+                MapWaypointIndicators = waypointQueueGO.AddComponent<MapWaypointIndicators>();
 
                 QueueStorageGO = new GameObject(QueueStorageGOName);
                 RouteStorageGO = new GameObject(RouteStorageGOName);

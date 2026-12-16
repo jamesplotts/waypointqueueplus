@@ -47,6 +47,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.1.2 (2026-12-16)
+- Added numbered, color-coded waypoint markers (`1`, `2`, `3`…) and a live connecting order line (`Loco → 1 → 2 → …`) on the Map window for the currently selected locomotive. Click any map marker to jump the camera to that waypoint (with a description toast), or Shift-click to open and expand it in the Waypoints window. Toggleable in Settings and the Waypoints header menu.
+
 ### 0.1.1 (2026-12-16)
 - Added a native-styled Waypoint Queue button directly to the right of the Stop/Clear Waypoint button in the bottom-left AE Waypoint HUD panel, with a live queued-waypoint count badge (and `C` indicator when managed by Conductor) and hover tooltip.
 
