@@ -47,6 +47,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.1.4 (2026-12-16)
+- Increased the circumference and padding of the circular map waypoint pins (`82×82` circle around the numeral) for cleaner legibility on the Map.
+
 ### 0.1.3 (2026-12-16)
 - Turned off the straight connecting order line on the Map by default (now an optional setting under **Waypoint Queue Plus Settings → Waypoint list**) and made the numbered circular map waypoint pins larger and easier to read across zoom levels.
 - Added a direct **Settings** shortcut in the Waypoints window (both in the header `⋯` menu and on the empty-queue screen) in addition to **Company → Settings → Waypoint Queue Plus**.

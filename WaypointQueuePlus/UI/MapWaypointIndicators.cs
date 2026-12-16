@@ -167,6 +167,13 @@ namespace WaypointQueue.UI
 
             Color pinColor = ChoosePinColor(state, wp, index, yielding);
 
+            const float pinDiameter = 82f;
+
+            if (icon.transform is RectTransform canvasRt)
+            {
+                canvasRt.sizeDelta = new Vector2(pinDiameter, pinDiameter);
+            }
+
             Image[] images = icon.GetComponentsInChildren<Image>(true);
             for (int k = 0; k < images.Length; k++)
             {
@@ -183,7 +190,7 @@ namespace WaypointQueue.UI
                     rt.anchorMax = new Vector2(0.5f, 0.5f);
                     rt.pivot = new Vector2(0.5f, 0.5f);
                     rt.anchoredPosition = Vector2.zero;
-                    rt.sizeDelta = new Vector2(64f, 64f);
+                    rt.sizeDelta = new Vector2(pinDiameter, pinDiameter);
                 }
                 else
                 {
@@ -198,12 +205,12 @@ namespace WaypointQueue.UI
             {
                 tmp.color = new Color(0.08f, 0.08f, 0.08f, 1f);
                 tmp.fontStyle = FontStyles.Bold;
-                tmp.fontSize = index >= 9 ? 28f : 34f;
+                tmp.fontSize = index >= 9 ? 24f : 30f;
                 tmp.alignment = TextAlignmentOptions.Center;
                 tmp.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
                 tmp.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
                 tmp.rectTransform.pivot = new Vector2(0.5f, 0.5f);
-                tmp.rectTransform.sizeDelta = new Vector2(64f, 64f);
+                tmp.rectTransform.sizeDelta = new Vector2(pinDiameter, pinDiameter);
                 tmp.rectTransform.anchoredPosition = Vector2.zero;
                 tmp.rectTransform.localRotation = Quaternion.identity;
             }
