@@ -166,6 +166,7 @@ namespace WaypointQueue
         {
             ModLocator.Settings.Save();
 
+            Services.SwitchClaimRegistry.Clear();
             Patches.PatchWaypointQueueHudButton.Cleanup();
             HarmonyInstance.UnpatchAll(ModContext.ModIdentifier);
 
@@ -182,6 +183,7 @@ namespace WaypointQueue
         private void OnMapDidLoad(MapDidLoadEvent @event)
         {
             MapHasLoaded = true;
+            Services.SwitchClaimRegistry.Clear();
 
             InitWindows();
         }

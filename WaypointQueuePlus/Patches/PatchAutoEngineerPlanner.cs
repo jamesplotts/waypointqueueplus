@@ -2,7 +2,9 @@
 using Model;
 using Model.AI;
 using System;
+using System.Collections.Generic;
 using Track;
+using Track.Search;
 using UnityEngine;
 
 namespace WaypointQueue
@@ -12,6 +14,39 @@ namespace WaypointQueue
     {
         private const float HighSpeedMphThreshold = 35f;
         private const float HighSpeedWaypointRadiusMeters = 25f;
+
+        // Switch-fight protection: hold a train that wants to throw a switch another
+        // Auto Engineer train has claimed and not yet cleared. Returning false sends
+        // the planner down its own "can't set switch now" path (same as an occupied
+        // switch), so the train waits instead of re-throwing every tick.
+        [HarmonyPrefix]
+        [HarmonyPatch("CanSetSwitchAtStep")]
+        private static bool CanSetSwitchAtStepPrefix(
+            int stepIndex,
+            BaseLocomotive ____locomotive,
+            List<RouteSearch.Step> ____route)
+        {
+            try
+            {
+                if (____locomotive == null || ____route == null)
+                    return true;
+                if (stepIndex < 0 || stepIndex >= ____route.Count)
+                    return true;
+
+                RouteSearch.Step step = ____route[stepIndex];
+                TrackNode switchNode = step.Node;
+                if (switchNode == null || switchNode.IsCTCSwitch)
+                    return true; // CTC interlockings are handled by the game itself
+
+                return Services.SwitchClaimRegistry.AllowSwitchThrow(
+                    switchNode.id, ____locomotive, step.Position);
+            }
+            catch (Exception ex)
+            {
+                ModLocator.Loader?.LogError($"Switch-claim check failed: {ex}");
+                return true; // never block a throw because of our own error
+            }
+        }
 
         [HarmonyPostfix]
         [HarmonyPatch("CheckWaypointArrival")]

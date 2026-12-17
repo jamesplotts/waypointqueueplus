@@ -47,6 +47,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.2.0 (2026-12-16)
+- Added Auto Engineer switch-fight protection. When two AE trains need opposite positions on the same switch, the first train to want it now keeps priority while it is still near: the other train waits (exactly as it would for an occupied switch) instead of both re-throwing the switch every tick and diverting the train in front of it. A claim releases when the claiming train drives clear (~170 m), despawns, or after a 90 s backstop (e.g. stopped on the points at a red signal); claims reset when a new map loads. Manual switch throws and CTC interlockings are unaffected.
+
 ### 0.1.6 (2026-12-16)
 - Fixed route reversal counting: `StepDirection.Back` stays set on every segment of a reversed leg, which previously counted each segment while backing up as a separate reversal; reversals now count actual direction transitions only.
 - Replaced missing collapse/expand glyph boxes (`▾`/`▸`) in the Waypoints window with crisp `-`/`+` buttons.
