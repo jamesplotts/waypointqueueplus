@@ -356,7 +356,7 @@ namespace WaypointQueue.UI
                         _carService.TogglePeriodicRerouteForLoco(selectedLocomotive);
                         headerBuilder.Rebuild();
                     });
-                    AddOpt(new(ModLocator.Settings.ShowQueuedWaypointMarkers ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Show track markers", "Highlight queued waypoints on the track"), () =>
+                    AddOpt(new(ModLocator.Settings.ShowQueuedWaypointMarkers ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Show track markers", "Highlight queued waypoints on the track when Tab display is on"), () =>
                     {
                         ModLocator.Settings.ShowQueuedWaypointMarkers = !ModLocator.Settings.ShowQueuedWaypointMarkers;
                         ModLocator.Settings.Save();
@@ -740,7 +740,7 @@ namespace WaypointQueue.UI
             if (ModLocator.Settings.CompactWaypointCards)
             {
                 bool expanded = IsWaypointExpanded(waypoint, index, isRouteWindow);
-                builder.AddButtonCompact(expanded ? "▾" : "▸", () =>
+                builder.AddButtonCompact(expanded ? "-" : "+", () =>
                 {
                     if (expanded)
                     {
@@ -2530,7 +2530,7 @@ namespace WaypointQueue.UI
             builder.Spacer(6f);
             builder.HStack(row =>
             {
-                row.AddButtonCompact(_showHistory ? "▾" : "▸", () =>
+                row.AddButtonCompact(_showHistory ? "-" : "+", () =>
                 {
                     _showHistory = !_showHistory;
                     RebuildWithScroll();

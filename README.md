@@ -47,6 +47,13 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.1.6 (2026-12-16)
+- Fixed route reversal counting: `StepDirection.Back` stays set on every segment of a reversed leg, which previously counted each segment while backing up as a separate reversal; reversals now count actual direction transitions only.
+- Replaced missing collapse/expand glyph boxes (`▾`/`▸`) in the Waypoints window with crisp `-`/`+` buttons.
+
+### 0.1.5 (2026-12-16)
+- Queued waypoint track highlights now only draw when the Tab display (tags/route overlay) is turned on, matching vanilla Auto Engineer route overlays; they remain toggleable under **Waypoint Queue Plus Settings → Waypoint list** and the Waypoints `⋯` menu (**Show track markers**).
+
 ### 0.1.4 (2026-12-16)
 - Increased the circumference and padding of the circular map waypoint pins (`82×82` circle around the numeral) for cleaner legibility on the Map.
 

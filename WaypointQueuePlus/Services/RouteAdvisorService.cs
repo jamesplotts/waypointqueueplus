@@ -99,12 +99,13 @@ namespace WaypointQueue.Services
                 return;
 
             ConsistEnd prevEnd = steps[0].LeadingEnd;
+            StepDirection prevDir = steps[0].Direction;
             for (int i = 0; i < steps.Count; i++)
             {
                 var s = steps[i];
                 if (i > 0)
                 {
-                    bool reversed = s.Direction == StepDirection.Back || s.LeadingEnd != prevEnd;
+                    bool reversed = s.LeadingEnd != prevEnd || s.Direction != prevDir;
                     if (reversed)
                     {
                         if (reversals == 0)
@@ -112,6 +113,7 @@ namespace WaypointQueue.Services
                         reversals++;
                     }
                     prevEnd = s.LeadingEnd;
+                    prevDir = s.Direction;
                 }
                 totalDistance += Mathf.Max(0f, s.Distance);
             }

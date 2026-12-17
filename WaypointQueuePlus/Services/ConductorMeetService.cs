@@ -245,10 +245,11 @@ namespace WaypointQueue.Services
             var legs = new List<SegLeg>();
             float dist = 0f;
             ConsistEnd startEnd = steps[0].LeadingEnd;
+            StepDirection startDir = steps[0].Direction;
             for (int i = 0; i < steps.Count && dist < maxDist; i++)
             {
                 var s = steps[i];
-                if (i > 0 && (s.Direction == StepDirection.Back || s.LeadingEnd != startEnd))
+                if (i > 0 && (s.LeadingEnd != startEnd || s.Direction != startDir))
                     break; // Stop at first reversal (switching move)
                 TrackSegment seg = s.Location.segment;
                 if (seg != null && (legs.Count == 0 || legs[legs.Count - 1].seg != seg))

@@ -37,7 +37,9 @@ namespace WaypointQueue.UI
         {
             EventBus.Subscribe<SelectedCarChanged>(this, _ => Refresh());
             EventBus.Subscribe<QueueDidUpdate>(this, _ => Refresh());
+            EventBus.Subscribe<WaypointDidUpdate>(this, _ => Refresh());
             EventBus.Subscribe<WaypointWasAppended>(this, _ => Refresh());
+            EventBus.Subscribe<TagVisibilityDidChange>(this, OnTagVisibilityChanged);
             EventBus.Subscribe<MapDidUnloadEvent>(this, _ => ClearMarkers());
         }
 
@@ -47,11 +49,23 @@ namespace WaypointQueue.UI
             ClearMarkers();
         }
 
+        private void OnTagVisibilityChanged(TagVisibilityDidChange change)
+        {
+            if (change.IsVisible)
+                Refresh();
+            else
+                ClearMarkers();
+        }
+
         public void Refresh()
         {
             ClearMarkers();
 
             if (!ModLocator.Settings.ShowQueuedWaypointMarkers)
+                return;
+
+            var tagController = TagController.Shared;
+            if (tagController == null || !tagController.TagsVisible)
                 return;
 
             var indicator = SegmentIndicatorController.Shared;

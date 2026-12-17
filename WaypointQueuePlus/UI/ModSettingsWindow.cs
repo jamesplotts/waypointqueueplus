@@ -169,7 +169,7 @@ namespace WaypointQueue.UI
                     QueueOverlayController.Shared?.Refresh();
                 });
                 row.Spacer(8f);
-                row.AddLabel("Highlight queued waypoint locations on the track for the selected locomotive");
+                row.AddLabel("Highlight queued waypoint locations on the track for the selected locomotive (shown only when Tab display is on)");
             });
 
             builder.Spacer(8f);
