@@ -2,6 +2,8 @@
 
 An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) for Railroader 0.6.3+, adding a cleaner compact UI, smart detour rerouting, queue pause and history, load-status and brake-pipe orders, and two-way cooperation with [Conductor](https://github.com/jamesplotts/conductor).
 
+![Waypoint Queue Plus waypoint window: compact cards, active-queue switcher, and recent history](docs/waypoint-window.jpg)
+
 > **Note:** Waypoint Queue Plus replaces `princeofpluto/waypointqueue` (`Info.json` marks them incompatible) and automatically loads your existing Waypoint Queue save data, saved routes, settings, and keybindings. Disable or remove the original Waypoint Queue before enabling Waypoint Queue Plus.
 
 ## What's New Over Waypoint Queue 2.2.2
