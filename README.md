@@ -49,6 +49,12 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.2.1 (2026-12-19)
+- Made smart rerouting conservative: it now requires at least a 10% and 120 m improvement, two consecutive checks agreeing, and at most 2 reroutes per waypoint. In busy yards the planner kept finding marginally "shorter" paths through the work zone on every replan, which caused reroute storms and trains chasing oscillating routes through active territory.
+- After every reroute (automatic, manual, or periodic), the new route's first segments are checked for cars on the track. If the route passes occupied track, Waypoint Queue Plus notifies you and requests another route once. The game's planner only avoids cars at plan time, so this covers track that becomes occupied after the route was planned.
+- Reroute decisions and occupancy checks are logged in more detail to make routing issues traceable, including every manual reroute request. Route planning errors (e.g. "Route to waypoint is blocked.") are no longer silenced after a smart reroute.
+- Fixed switch-fight protection logging a "claim released" line every tick when two distant trains kept requesting the same switch; release logs are now throttled per switch, and stale claims are dropped instead of handed between far-away trains.
+
 ### 0.2.0 (2026-12-16)
 - Added Auto Engineer switch-fight protection. When two AE trains need opposite positions on the same switch, the first train to want it now keeps priority while it is still near: the other train waits (exactly as it would for an occupied switch) instead of both re-throwing the switch every tick and diverting the train in front of it. A claim releases when the claiming train drives clear (~170 m), despawns, or after a 90 s backstop (e.g. stopped on the points at a red signal); claims reset when a new map loads. Manual switch throws and CTC interlockings are unaffected.
 

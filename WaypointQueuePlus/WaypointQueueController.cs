@@ -53,6 +53,9 @@ namespace WaypointQueue
         public static float WaypointTickInterval = 0.5f;
         private readonly Dictionary<string, float> _timeSinceLastRerouteByLocoId = [];
         private readonly Queue<string> _rerouteRequestLocoIdQueue = [];
+        private readonly HashSet<string> _pendingRouteOccupancyCheck = [];
+        private readonly HashSet<string> _rerouteRetriedForOccupancy = [];
+        private readonly Dictionary<string, float> _suppressRouteMessagesUntilByLocoId = [];
 
         private void Awake()
         {
@@ -86,6 +89,9 @@ namespace WaypointQueue
             _routeAdvisorService?.ClearAll();
             _conductorMeetService?.ClearAll();
             _historyService?.ClearAll();
+            _pendingRouteOccupancyCheck.Clear();
+            _rerouteRetriedForOccupancy.Clear();
+            _suppressRouteMessagesUntilByLocoId.Clear();
             ConductorBridge.ResetCache();
         }
 
@@ -194,6 +200,13 @@ namespace WaypointQueue
                     }
                 }
 
+                // After any reroute (automatic, manual, or periodic), verify the applied
+                // route's head isn't sitting on occupied track before the train follows it.
+                if (_pendingRouteOccupancyCheck.Remove(entry.LocomotiveId))
+                {
+                    CheckReroutedRouteForOccupancy(entry, ordersHelper);
+                }
+
                 if (!IsReadyToResolve(entry, ordersHelper))
                 {
                     continue;
@@ -223,6 +236,9 @@ namespace WaypointQueue
 
                 _timeSinceLastRerouteByLocoId.Remove(entry.LocomotiveId);
                 _routeAdvisorService?.Forget(entry.LocomotiveId);
+                _pendingRouteOccupancyCheck.Remove(entry.LocomotiveId);
+                _rerouteRetriedForOccupancy.Remove(entry.LocomotiveId);
+                _suppressRouteMessagesUntilByLocoId.Remove(entry.LocomotiveId);
 
                 if (handoffToConductor)
                 {
@@ -335,7 +351,9 @@ namespace WaypointQueue
         static bool SendMessageToRouteRequesterPrefix(AutoEngineerPlanner __instance)
         {
             BaseLocomotive loco = Traverse.Create(__instance).Field("_locomotive").GetValue<BaseLocomotive>();
-            if (Shared._timeSinceLastRerouteByLocoId.TryGetValue(loco.id, out float elapsed) && elapsed == 0)
+            if (loco != null
+                && Shared._suppressRouteMessagesUntilByLocoId.TryGetValue(loco.id, out float suppressUntil)
+                && Time.realtimeSinceStartup < suppressUntil)
             {
                 return false;
             }
@@ -766,7 +784,67 @@ namespace WaypointQueue
 
         public void RerouteCurrentWaypoint(string locoId)
         {
+            _pendingRouteOccupancyCheck.Add(locoId);
+            // Suppress route-requester chatter for a few seconds around a reroute, but
+            // keep planning errors (e.g. "Route to waypoint is blocked.") visible after.
+            _suppressRouteMessagesUntilByLocoId[locoId] = Time.realtimeSinceStartup + 5f;
+            ModLocator.Loader.Log($"WQP: reroute requested for {DescribeLocoForLog(locoId)}.");
             StateManager.ApplyLocal(new AutoEngineerWaypointRerouteRequest(locoId));
+        }
+
+        private static string DescribeLocoForLog(string locoId)
+        {
+            try
+            {
+                if (TrainController.Shared != null && TrainController.Shared.TryGetCarForId(locoId, out Car car) && car != null)
+                    return (car as BaseLocomotive)?.DisplayName ?? car.Ident.ToString();
+            }
+            catch { }
+            return locoId;
+        }
+
+        /// <summary>
+        /// Runs one tick after a reroute was applied: the game's planner only avoids cars at
+        /// plan time, so check the new route's head for enemy cars and ask for another route
+        /// once if it passes occupied track. Diagnostic logs make the next occurrence traceable.
+        /// </summary>
+        private void CheckReroutedRouteForOccupancy(LocoWaypointState entry, AutoEngineerOrdersHelper ordersHelper)
+        {
+            try
+            {
+                BaseLocomotive loco = entry.Locomotive;
+                if (loco == null)
+                    return;
+
+                OrderWaypoint? waypoint = ordersHelper.Orders.Waypoint;
+
+                List<Car> enemies = _routeAdvisorService.FindEnemyCarsOnRouteHead(loco, waypoint);
+                if (enemies.Count == 0)
+                {
+                    ModLocator.Loader.LogDebug($"WQP: post-reroute occupancy check for {loco.Ident}: path ahead clear.");
+                    return;
+                }
+
+                string carList = string.Join(", ", enemies.Take(4).Select(c => c.Ident.ToString()));
+                if (enemies.Count > 4)
+                    carList += $", +{enemies.Count - 4} more";
+
+                ModLocator.Loader.Log($"WQP: rerouted route for {loco.Ident} passes occupied track ({carList}).");
+
+                if (_rerouteRetriedForOccupancy.Add(entry.LocomotiveId))
+                {
+                    global::UI.Common.Toast.Present($"Waypoint Queue Plus: {loco.Ident} rerouted onto occupied track — requesting another route.");
+                    RerouteCurrentWaypoint(entry.LocomotiveId);
+                }
+                else
+                {
+                    ModLocator.Loader.Log($"WQP: {loco.Ident} route still occupied after one retry ({carList}); following current route.");
+                }
+            }
+            catch (Exception ex)
+            {
+                ModLocator.Loader?.LogDebug($"WQP: occupancy check failed for {entry.LocomotiveId}: {ex.Message}");
+            }
         }
 
         public void RefreshCurrentWaypoint(BaseLocomotive locomotive, AutoEngineerOrdersHelper ordersHelper)

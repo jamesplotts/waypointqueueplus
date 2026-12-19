@@ -50,12 +50,14 @@ namespace WaypointQueue.Services
 
         private static readonly Dictionary<string, Claim> Claims = new Dictionary<string, Claim>();
         private static readonly Dictionary<string, DateTime> LastBlockLogUtc = new Dictionary<string, DateTime>();
+        private static readonly Dictionary<string, DateTime> LastReleaseLogUtc = new Dictionary<string, DateTime>();
 
         /// <summary>Drop all claims (new map loaded, mod unloading).</summary>
         public static void Clear()
         {
             Claims.Clear();
             LastBlockLogUtc.Clear();
+            LastReleaseLogUtc.Clear();
         }
 
         /// <summary>
@@ -100,9 +102,13 @@ namespace WaypointQueue.Services
             float holderDistance = DistanceToSwitch(holder, switchPosition);
             if (holderDistance > ReleaseRadiusMeters)
             {
-                // Claimant drove past the switch and out of the area: take over.
-                Log($"Switch claim on {switchId} released: '{claim.LocoName}' cleared it ({holderDistance:0} m away).");
-                Claims[switchId] = new Claim(loco, loco.DisplayName);
+                // Claimant passed the switch and left the area: the claim no longer
+                // protects anything, so drop it instead of handing it to the requester.
+                // Re-claiming here let two distant requesters ping-pong the claim (and
+                // the release log) every tick; whoever actually needs the switch next
+                // claims it fresh below.
+                Claims.Remove(switchId);
+                LogReleasedThrottled(switchId, claim.LocoName, holderDistance);
                 return true;
             }
 
@@ -139,6 +145,17 @@ namespace WaypointQueue.Services
             }
             LastBlockLogUtc[switchId] = now;
             Log($"Holding '{requesterName}' at switch {switchId}: '{holderName}' still needs it ({holderDistance:0} m away).");
+        }
+
+        private static void LogReleasedThrottled(string switchId, string holderName, float holderDistance)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (LastReleaseLogUtc.TryGetValue(switchId, out DateTime last) && now - last < BlockLogInterval)
+            {
+                return;
+            }
+            LastReleaseLogUtc[switchId] = now;
+            Log($"Switch claim on {switchId} released: '{holderName}' cleared it ({holderDistance:0} m away).");
         }
 
         private static void Log(string message)
