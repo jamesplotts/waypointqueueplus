@@ -1,4 +1,5 @@
-﻿using HarmonyLib;
+﻿using Game.Messages;
+using HarmonyLib;
 using Model;
 using Model.AI;
 using System.Collections.Generic;
@@ -16,11 +17,7 @@ namespace WaypointQueue
         [HarmonyPatch(nameof(AutoEngineerOrdersHelper.SetWaypointOrder))]
         static bool SetWaypointOrderPrefix(OrderWaypoint waypoint, int? maxSpeedMph, ref Car ____locomotive, ref AutoEngineerPersistence ____persistence)
         {
-            AutoEngineerService autoEngineerService = ModLocator.ServiceProvider.GetService<AutoEngineerService>();
-            var ordersHelper = autoEngineerService.GetOrdersHelper((BaseLocomotive)____locomotive);
-            ordersHelper.SetOrdersValue(null, null, maxSpeedMph: maxSpeedMph, null, null);
-
-            return SetWaypointPrefix(waypoint, ref ____locomotive, ref ____persistence);
+            return HandleSetWaypoint(waypoint, enableWaypointMode: true, maxSpeedMph: maxSpeedMph, ref ____locomotive, ref ____persistence);
         }
 
 
@@ -28,21 +25,28 @@ namespace WaypointQueue
         [HarmonyPatch(nameof(AutoEngineerOrdersHelper.SetWaypoint))]
         static bool SetWaypointPrefix(OrderWaypoint waypoint, ref Car ____locomotive, ref AutoEngineerPersistence ____persistence)
         {
+            return HandleSetWaypoint(waypoint, enableWaypointMode: false, maxSpeedMph: null, ref ____locomotive, ref ____persistence);
+        }
+
+        private static bool HandleSetWaypoint(OrderWaypoint waypoint, bool enableWaypointMode, int? maxSpeedMph, ref Car ____locomotive, ref AutoEngineerPersistence ____persistence)
+        {
+            if (____locomotive is not BaseLocomotive loco)
+            {
+                return true;
+            }
+
             OrderWaypoint? existingWaypoint = ____persistence.Orders.Waypoint;
             bool isAppendingWaypoint = ModLocator.Settings.Input.appendWaypointMode.IsPressed();
             bool isReplacingWaypoint = ModLocator.Settings.Input.replaceWaypointMode.IsPressed();
             bool isInsertingNext = ModLocator.Settings.Input.insertNextWaypointMode.IsPressed();
 
             bool isAnyModifierPressed = isAppendingWaypoint || isReplacingWaypoint || isInsertingNext;
-            //Loader.LogDebug($"Appending: {isAppendingWaypoint}, Replacing {isReplacingWaypoint}, Inserting {isInsertingNext}");
 
             if (!isAnyModifierPressed && !ModLocator.Settings.UseLegacyHotkeyOptions)
             {
                 isAppendingWaypoint = true;
                 isAnyModifierPressed = true;
             }
-
-            BaseLocomotive loco = (BaseLocomotive)____locomotive;
 
             // Setting a waypoint without one of the modifiers will reset the locomotive's waypoint list
             if (!isAnyModifierPressed)
@@ -51,7 +55,7 @@ namespace WaypointQueue
                 List<ManagedWaypoint> waypoints = state.Waypoints;
                 if (waypoints.Count > 1)
                 {
-                    ModalAlertController.Present($"{____locomotive.Ident} already has {waypoints.Count} waypoints.", "Are you sure you would like to overwrite the queue?\n\nThis cannot be undone.",
+                    ModalAlertController.Present($"{loco.Ident} already has {waypoints.Count} waypoints.", "Are you sure you would like to overwrite the queue?\n\nThis cannot be undone.",
                     [
                         (true, "Overwrite"),
                         (false, "Cancel")
@@ -60,30 +64,35 @@ namespace WaypointQueue
                         if (b)
                         {
                             ModStateManager.Shared.RemoveLocoWaypointState(loco.id);
-                            HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext);
+                            HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext, enableWaypointMode, maxSpeedMph);
                         }
                     });
                 }
                 else
                 {
-                    ModStateManager.Shared.RemoveLocoWaypointState(____locomotive.id);
-                    HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext);
+                    ModStateManager.Shared.RemoveLocoWaypointState(loco.id);
+                    HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext, enableWaypointMode, maxSpeedMph);
                 }
             }
             else
             {
-                HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext);
+                HandleAddingWaypoint(loco, existingWaypoint, waypoint, isReplacingWaypoint, isInsertingNext, enableWaypointMode, maxSpeedMph);
             }
 
             // Skip original since we need to manage waypoints to keep track of any orders that need to be resolved
             return false;
         }
 
-        private static void HandleAddingWaypoint(BaseLocomotive loco, OrderWaypoint? existingWaypoint, OrderWaypoint newWaypoint, bool isReplacingWaypoint, bool isInsertingNext)
+        private static void HandleAddingWaypoint(BaseLocomotive loco, OrderWaypoint? existingWaypoint, OrderWaypoint newWaypoint, bool isReplacingWaypoint, bool isInsertingNext, bool enableWaypointMode, int? maxSpeedMph)
         {
-            if (existingWaypoint != null)
+            if (enableWaypointMode && !ConductorBridge.IsActivelyConducted(loco))
             {
-                //Loader.LogDebug($"Current waypoint for {loco.Ident} is {existingWaypoint.Value.LocationString}");
+                AutoEngineerService autoEngineerService = ModLocator.ServiceProvider.GetService<AutoEngineerService>();
+                var ordersHelper = autoEngineerService.GetOrdersHelper(loco);
+                if (ordersHelper.Mode != AutoEngineerMode.Waypoint || maxSpeedMph.HasValue)
+                {
+                    ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: maxSpeedMph, null, null);
+                }
             }
 
             // Always add the waypoint to the queue

@@ -117,7 +117,9 @@ namespace WaypointQueue.Services
                     {
                         WaypointQueueController.Shared.SendToFirstWaypoint(state);
                     }
-                    return false;
+                    // Return true so this tick does not fall straight into IsReadyToResolve
+                    // before the resumed waypoint order has taken effect.
+                    return true;
                 }
 
                 // Update waypoint status label while holding in siding.
@@ -363,8 +365,9 @@ namespace WaypointQueue.Services
                 if (IsAnyTrackOccupied(holdTrack))
                     continue;
 
-                // Place stop location centered in the holding track, oriented forward from `entry`.
-                float targetOffset = clearance + (holdLen - clearance * 2f) * 0.5f;
+                // Place stop location near the far switch of the holding track (with clearance) so
+                // the trailing consist clears the entry switch behind it (AE stops the leading end).
+                float targetOffset = holdLen - clearance;
                 if (!TryPointAlongTrack(graph, entry, holdTrack, targetOffset, out spot))
                     continue;
 

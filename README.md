@@ -49,11 +49,18 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
-### 0.2.1 (2026-12-19)
-- Made smart rerouting conservative: it now requires at least a 10% and 120 m improvement, two consecutive checks agreeing, and at most 2 reroutes per waypoint. In busy yards the planner kept finding marginally "shorter" paths through the work zone on every replan, which caused reroute storms and trains chasing oscillating routes through active territory.
-- After every reroute (automatic, manual, or periodic), the new route's first segments are checked for cars on the track. If the route passes occupied track, Waypoint Queue Plus notifies you and requests another route once. The game's planner only avoids cars at plan time, so this covers track that becomes occupied after the route was planned.
-- Reroute decisions and occupancy checks are logged in more detail to make routing issues traceable, including every manual reroute request. Route planning errors (e.g. "Route to waypoint is blocked.") are no longer silenced after a smart reroute.
-- Fixed switch-fight protection logging a "claim released" line every tick when two distant trains kept requesting the same switch; release logs are now throttled per switch, and stale claims are dropped instead of handed between far-away trains.
+### 0.2.1 (2026-12-20)
+- **Switch-fight protection fixes:** Moved the `CanSetSwitchAtStep` check to a Postfix restricted to vanilla's switch-throwing radius (`<= 155 m`) so distant, stopped (`0 mph`), station-held, or signal-held trains never claim switches; stopped resetting the 90 s TTL on re-checks; and immediately release claims once the holder finishes/cancels its route or passes the switch.
+- **Auto-enabling Waypoint mode:** Fixed `SetWaypointOrderPrefix` not switching the locomotive into `AutoEngineerMode.Waypoint` when setting a waypoint from Manual/Road/Yard mode (including from the Couple mod), which previously left waypoints queued on a stationary loco.
+- **Queue state & pause reliability:**
+  - `UpdateWaypoint`, `InsertWaypoint`, `ReorderWaypoint`, and `ReverseQueue` no longer promote a `null` `UnresolvedWaypoint` before Auto Engineer receives the order (fixing **Add industry track…** and early edits immediately completing without moving).
+  - Pausing no longer persists empty paused states or leaves `UnresolvedWaypoint` set, and resuming switches back to Waypoint mode if needed.
+  - Fixed `AddWaypoint` replace-mode `NullReferenceException`, `SkipWaypoint` cancelling waypoint #1 when skipping waypoint #2+, `ReverseQueue` sending waypoint #1 twice, and `ModStateManager` sending orders while paused or yielding to Conductor.
+- **Conservative smart rerouting & accurate occupancy checks:**
+  - Smart rerouting now requires at least a 10% and 120 m improvement, two consecutive agreeing checks, and at most 2 reroutes per waypoint; reroute/yield checks only run when WQP owns the active AE order (no longer hijacking `Runaround` or `Refuel`).
+  - Post-reroute occupancy checks run on the tick after a reroute applies, exclude cars coupled to the target car, and check exact traversed distance intervals along segments instead of whole segments.
+  - Planning errors (`AlertLevel.Error`, e.g. *"Route to waypoint is blocked."*) are no longer silenced after a reroute.
+- **Conductor cooperation & misc fixes:** Fixed `ConductorMeetService` falling through into waypoint resolution on yield release and spotting trains at the siding midpoint instead of near the far clearance point; ensured `StartRouteForConductor` clears leftover AE waypoints and enables Waypoint mode; fixed empty-queue `Failed to GetLocoById` error logs on refuel completion and `WaypointPicker` consist-length/footprint calculation bugs.
 
 ### 0.2.0 (2026-12-16)
 - Added Auto Engineer switch-fight protection. When two AE trains need opposite positions on the same switch, the first train to want it now keeps priority while it is still near: the other train waits (exactly as it would for an occupied switch) instead of both re-throwing the switch every tick and diverting the train in front of it. A claim releases when the claiming train drives clear (~170 m), despawns, or after a 90 s backstop (e.g. stopped on the points at a red signal); claims reset when a new map loads. Manual switch throws and CTC interlockings are unaffected.

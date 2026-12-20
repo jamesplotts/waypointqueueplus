@@ -487,7 +487,12 @@ namespace WaypointQueue
 
         private BaseLocomotive GetNextLocomotiveForRefuel(ManagedWaypoint waypoint)
         {
-            return carService.GetLocoById(waypoint.RefuelLocoIdsQueue.FirstOrDefault());
+            string nextId = waypoint.RefuelLocoIdsQueue.FirstOrDefault();
+            if (string.IsNullOrEmpty(nextId))
+            {
+                return null;
+            }
+            return carService.GetLocoById(nextId);
         }
 
         internal bool IsTrainStopped(ManagedWaypoint wp)

@@ -59,6 +59,7 @@ namespace WaypointQueue.State
         private WaypointResolver _waypointResolver;
         private RefuelService _refuelService;
         private AutoEngineerService _autoEngineerService;
+        private ConductorMeetService _conductorMeetService;
 
         public static readonly string PeriodicRerouteKeyOnLoco = "waypointqueue.periodicreroute";
 
@@ -73,6 +74,7 @@ namespace WaypointQueue.State
             _waypointResolver = ModLocator.ServiceProvider.GetService<WaypointResolver>();
             _refuelService = ModLocator.ServiceProvider.GetService<RefuelService>();
             _autoEngineerService = ModLocator.ServiceProvider.GetService<AutoEngineerService>();
+            _conductorMeetService = ModLocator.ServiceProvider.GetService<ConductorMeetService>();
         }
 
         private void OnDisable()
@@ -412,6 +414,11 @@ namespace WaypointQueue.State
                 return;
             }
 
+            // Commit the new state before running host side effects so any re-entrant
+            // SendToFirstWaypoint -> SaveLocoWaypointState sees the updated state and prev snapshot.
+            _locoWaypointStates[newState.LocomotiveId] = newState;
+            _prevLocoWaypointStates[newState.LocomotiveId] = LocoWaypointState.FromPropertyValue(newState.ToPropertyValue());
+
             if (Multiplayer.IsHost)
             {
                 using (StateManager.TransactionScope())
@@ -426,8 +433,6 @@ namespace WaypointQueue.State
                 // Determine whether only a single waypoint changed for the UI refresh optimization
                 if (WasOnlySingleWaypointChanged(oldState.Waypoints, newState.Waypoints, out var singleChangedWaypoint))
                 {
-                    _locoWaypointStates[newState.LocomotiveId] = newState;
-                    _prevLocoWaypointStates[newState.LocomotiveId] = LocoWaypointState.FromPropertyValue(newState.ToPropertyValue());
                     EventBus.Publish(new WaypointDidUpdate(singleChangedWaypoint.Id, singleChangedWaypoint.LocomotiveId, null));
                     return;
                 }
@@ -439,8 +444,6 @@ namespace WaypointQueue.State
                 // Determine if a single waypoint was added at the end
                 if (WasOnlyOneNewWaypointAppended(oldState.Waypoints, newState.Waypoints, out var appendedWaypoint))
                 {
-                    _locoWaypointStates[newState.LocomotiveId] = newState;
-                    _prevLocoWaypointStates[newState.LocomotiveId] = LocoWaypointState.FromPropertyValue(newState.ToPropertyValue());
                     EventBus.Publish(new WaypointWasAppended(appendedWaypoint.Id, newState.LocomotiveId, null));
                     return;
                 }
@@ -454,8 +457,6 @@ namespace WaypointQueue.State
                 ModLocator.Loader.LogDebug($"Queue for {newState.LocomotiveId} was updated, but not refreshed. Selected loco is {TrainController.Shared.SelectedLocomotive?.Ident} and waypoint window {(WaypointWindow.Shared.IsVisible ? "visible" : "NOT visible")}");
             }
 
-            _locoWaypointStates[newState.LocomotiveId] = newState;
-            _prevLocoWaypointStates[newState.LocomotiveId] = LocoWaypointState.FromPropertyValue(newState.ToPropertyValue());
             EventBus.Publish(new QueueDidUpdate(newState.LocomotiveId));
         }
 
@@ -528,6 +529,20 @@ namespace WaypointQueue.State
                 ModLocator.Loader.LogDebug($"HostHandleQueueDidChange all waypoints are deleted or first waypoint got deleted, {newState.Waypoints.Count == 0}, {newState.UnresolvedWaypoint == null}");
                 _waypointResolver.CleanupBeforeRemovingWaypoint(oldState.UnresolvedWaypoint);
                 _autoEngineerService.CancelActiveOrders(oldState.Locomotive);
+                return;
+            }
+
+            // Never push a new AE order while paused, yielding in a siding, or outside Waypoint mode.
+            if (newState.IsPaused)
+            {
+                return;
+            }
+            if (_conductorMeetService != null && _conductorMeetService.IsYielding(newState.LocomotiveId))
+            {
+                return;
+            }
+            if (newState.Locomotive == null || !_autoEngineerService.IsInWaypointMode(_autoEngineerService.GetOrdersHelper(newState.Locomotive)))
+            {
                 return;
             }
 

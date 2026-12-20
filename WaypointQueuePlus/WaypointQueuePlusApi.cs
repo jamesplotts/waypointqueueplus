@@ -29,9 +29,14 @@ namespace WaypointQueue
             if (state.Waypoints == null || state.Waypoints.Count == 0)
                 return Array.Empty<string>();
 
+            int startIndex = state.UnresolvedWaypoint != null
+                && state.Waypoints[0].Id == state.UnresolvedWaypoint.Id
+                ? 1
+                : 0;
             var result = new List<string>(Math.Min(maxCount, state.Waypoints.Count));
-            foreach (var wp in state.Waypoints)
+            for (int i = startIndex; i < state.Waypoints.Count; i++)
             {
+                var wp = state.Waypoints[i];
                 if (!string.IsNullOrEmpty(wp.LocationString))
                 {
                     result.Add(wp.LocationString);
@@ -110,6 +115,18 @@ namespace WaypointQueue
 
             // Ensure Conductor is paused so its guard does not reject the handoff.
             ConductorBridge.PauseConductor(loco);
+
+            // Clear any leftover Conductor AE waypoint and ensure Waypoint mode so the route starts cleanly.
+            var aeService = ModLocator.ServiceProvider?.GetService<AutoEngineerService>();
+            if (aeService != null)
+            {
+                aeService.CancelActiveOrders(loco);
+                var ordersHelper = aeService.GetOrdersHelper(loco);
+                if (!aeService.IsInWaypointMode(ordersHelper))
+                {
+                    ordersHelper.SetOrdersValue(Game.Messages.AutoEngineerMode.Waypoint, null, null, null, null);
+                }
+            }
 
             ModStateManager.Shared.RemoveLocoWaypointState(loco.id);
             LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);

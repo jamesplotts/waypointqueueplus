@@ -756,10 +756,10 @@ namespace WaypointQueue.UI
 
         private void DetermineTrainLength()
         {
+            _carLengths.Clear();
             if (_locomotive == null)
             {
                 _trainLength = 13f;
-                _carLengths.Clear();
                 _carLengths.Add(13f);
             }
             else
@@ -782,7 +782,7 @@ namespace WaypointQueue.UI
             {
                 if (nextCar.CarType.IsLocomotive || nextCar.CarType.IsTender)
                 {
-                    adjacentLocos.Add(currentCar);
+                    adjacentLocos.Add(nextCar);
                     currentCar = nextCar;
                 }
                 else
@@ -793,11 +793,12 @@ namespace WaypointQueue.UI
 
             adjacentLocos.Add(locomotive);
 
+            currentCar = locomotive;
             while (currentCar.TryGetAdjacentCar(Car.LogicalEnd.B, out Car nextCar))
             {
                 if (nextCar.CarType.IsLocomotive || nextCar.CarType.IsTender)
                 {
-                    adjacentLocos.Add(currentCar);
+                    adjacentLocos.Add(nextCar);
                     currentCar = nextCar;
                 }
                 else

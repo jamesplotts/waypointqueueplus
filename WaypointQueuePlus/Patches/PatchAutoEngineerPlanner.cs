@@ -16,35 +16,43 @@ namespace WaypointQueue
         private const float HighSpeedWaypointRadiusMeters = 25f;
 
         // Switch-fight protection: hold a train that wants to throw a switch another
-        // Auto Engineer train has claimed and not yet cleared. Returning false sends
-        // the planner down its own "can't set switch now" path (same as an occupied
-        // switch), so the train waits instead of re-throwing every tick.
-        [HarmonyPrefix]
+        // Auto Engineer train has claimed and not yet cleared. Runs as a Postfix after
+        // vanilla's own guards (MaxSpeedMph > 0, not stopped at station, no signal/flare
+        // blocker) and only within vanilla's switch-throwing radius (~150 m) so distant
+        // or stopped trains never claim switches or stall yards.
+        [HarmonyPostfix]
         [HarmonyPatch("CanSetSwitchAtStep")]
-        private static bool CanSetSwitchAtStepPrefix(
+        private static void CanSetSwitchAtStepPostfix(
             int stepIndex,
+            Location locationF,
+            Location locationR,
+            ref bool __result,
             BaseLocomotive ____locomotive,
             List<RouteSearch.Step> ____route)
         {
             try
             {
-                if (____locomotive == null || ____route == null)
-                    return true;
+                if (!__result || ____locomotive == null || ____route == null)
+                    return;
                 if (stepIndex < 0 || stepIndex >= ____route.Count)
-                    return true;
+                    return;
 
                 RouteSearch.Step step = ____route[stepIndex];
                 TrackNode switchNode = step.Node;
                 if (switchNode == null || switchNode.IsCTCSwitch)
-                    return true; // CTC interlockings are handled by the game itself
+                    return; // CTC interlockings are handled by the game itself
 
-                return Services.SwitchClaimRegistry.AllowSwitchThrow(
-                    switchNode.id, ____locomotive, step.Position);
+                if (!Services.SwitchClaimRegistry.IsWithinThrowRange(locationF, locationR, step.Position))
+                    return;
+
+                if (!Services.SwitchClaimRegistry.AllowSwitchThrow(switchNode, ____locomotive, step.Position))
+                {
+                    __result = false;
+                }
             }
             catch (Exception ex)
             {
                 ModLocator.Loader?.LogError($"Switch-claim check failed: {ex}");
-                return true; // never block a throw because of our own error
             }
         }
 

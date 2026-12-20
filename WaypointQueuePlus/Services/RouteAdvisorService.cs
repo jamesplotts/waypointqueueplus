@@ -251,60 +251,198 @@ namespace WaypointQueue.Services
         }
 
         /// <summary>
-        /// Returns enemy cars sitting on the first segments of this locomotive's active route.
-        /// The game's planner only avoids cars at plan time, so a route can be planned through
-        /// track that is (or becomes) occupied; this re-checks the applied route before the
-        /// train follows it. Cars at the waypoint target itself are not counted — that's where
-        /// the train is supposed to stop or couple.
+        /// Returns enemy cars sitting on the traversed portion of the first segments of this
+        /// locomotive's active route. Cars in our own consist, cars coupled to a coupling target,
+        /// and cars parked outside the traversed distance interval on the start/end segments
+        /// (e.g. behind our train or past the waypoint) are excluded.
         /// </summary>
         public List<Car> FindEnemyCarsOnRouteHead(BaseLocomotive loco, OrderWaypoint? waypoint, float lookaheadMeters = OccupancyLookaheadMeters)
         {
             var found = new List<Car>();
-            if (loco?.AutoEngineerPlanner == null || TrainController.Shared == null)
+            if (loco?.AutoEngineerPlanner == null || TrainController.Shared == null || Graph.Shared == null)
                 return found;
 
             List<RouteSearch.Step> steps = GetRemainingSteps(loco);
-            if (steps == null || steps.Count == 0)
+            if (steps == null || steps.Count < 2)
                 return found;
 
-            // Segments along the route head, up to the lookahead distance.
-            var routeSegs = new HashSet<TrackSegment>();
-            float dist = 0f;
-            for (int i = 0; i < steps.Count && dist < lookaheadMeters; i++)
-            {
-                TrackSegment seg = steps[i].Location.segment;
-                if (seg != null)
-                    routeSegs.Add(seg);
-                dist += Mathf.Max(0f, steps[i].Distance);
-            }
-            if (routeSegs.Count == 0)
-                return found;
-
-            var mine = new HashSet<Car>(loco.EnumerateCoupled());
-            mine.Add(loco);
+            var mine = new HashSet<Car>(loco.EnumerateCoupled()) { loco };
+            var ignored = new HashSet<Car>(mine);
 
             Location? targetLoc = null;
-            try
+            if (waypoint.HasValue)
             {
-                if (waypoint.HasValue)
+                try
+                {
                     targetLoc = Graph.Shared.ResolveLocationString(waypoint.Value.LocationString);
+                }
+                catch { }
+
+                if (waypoint.Value.WantsCouple
+                    && !string.IsNullOrEmpty(waypoint.Value.CoupleToCarId)
+                    && TrainController.Shared.TryGetCarForId(waypoint.Value.CoupleToCarId, out Car targetCar)
+                    && targetCar != null)
+                {
+                    foreach (Car c in targetCar.EnumerateCoupled())
+                        ignored.Add(c);
+                    ignored.Add(targetCar);
+                }
             }
-            catch { }
+
+            // Build traversed distance intervals [lo, hi] (measured from segment End.A) along each
+            // segment in the lookahead window. Using intervals rather than whole TrackSegments avoids
+            // falsely flagging cars parked behind our train or past the waypoint on long segments.
+            var segIntervals = new Dictionary<TrackSegment, List<(float Lo, float Hi)>>();
+
+            // Find the end of our consist closest to steps[1] so the first traversed interval starts
+            // at our leading end instead of behind our train at steps[0].
+            Vector3 firstTargetPos = steps[1].Position;
+            Location? leadingEndLoc = FindClosestEndLocation(mine, firstTargetPos);
+
+            float dist = 0f;
+            for (int i = 1; i < steps.Count && dist < lookaheadMeters; i++)
+            {
+                RouteSearch.Step prev = steps[i - 1];
+                RouteSearch.Step curr = steps[i];
+                TrackSegment seg = curr.Location.segment;
+                if (seg == null)
+                {
+                    dist += Mathf.Max(0f, curr.Distance);
+                    continue;
+                }
+
+                float segLen = seg.GetLength();
+                float currD = DistFromA(curr.Location, segLen);
+                float startD;
+
+                if (i == 1 && leadingEndLoc.HasValue && leadingEndLoc.Value.segment == seg)
+                {
+                    startD = DistFromA(leadingEndLoc.Value, segLen);
+                }
+                else if (prev.Location.segment == seg)
+                {
+                    startD = DistFromA(prev.Location, segLen);
+                }
+                else if (prev.Node != null && seg.a == prev.Node)
+                {
+                    startD = 0f;
+                }
+                else if (prev.Node != null && seg.b == prev.Node)
+                {
+                    startD = segLen;
+                }
+                else
+                {
+                    startD = currD <= segLen * 0.5f ? segLen : 0f;
+                }
+
+                float lo = Mathf.Min(startD, currD);
+                float hi = Mathf.Max(startD, currD);
+                if (!segIntervals.TryGetValue(seg, out var list))
+                {
+                    list = [];
+                    segIntervals[seg] = list;
+                }
+                list.Add((lo, hi));
+
+                dist += Mathf.Max(0f, curr.Distance);
+            }
+
+            if (segIntervals.Count == 0)
+                return found;
 
             foreach (Car car in TrainController.Shared.Cars)
             {
-                if (car == null || car.IsInBardo || mine.Contains(car))
+                if (car == null || car.IsInBardo || ignored.Contains(car))
                     continue;
-                TrackSegment carSegF = car.LocationF.segment;
-                TrackSegment carSegR = car.LocationR.segment;
-                if (!routeSegs.Contains(carSegF) && !routeSegs.Contains(carSegR))
+
+                if (!CarOverlapsIntervals(car, segIntervals))
                     continue;
-                if (targetLoc.HasValue && carSegF != null
-                    && Mathf.Abs(Graph.Shared.GetDistanceBetweenClose(car.LocationF, targetLoc.Value)) < 25f)
-                    continue; // the waypoint's own target car
+
+                if (targetLoc.HasValue && car.LocationF.segment != null
+                    && (Mathf.Abs(Graph.Shared.GetDistanceBetweenClose(car.LocationF, targetLoc.Value)) < 25f
+                        || Mathf.Abs(Graph.Shared.GetDistanceBetweenClose(car.LocationR, targetLoc.Value)) < 25f))
+                {
+                    continue; // at the waypoint target itself
+                }
+
                 found.Add(car);
             }
             return found;
+        }
+
+        private static float DistFromA(Location loc, float segLen)
+        {
+            return loc.end == TrackSegment.End.A
+                ? Mathf.Clamp(loc.distance, 0f, segLen)
+                : Mathf.Clamp(segLen - loc.distance, 0f, segLen);
+        }
+
+        private static Location? FindClosestEndLocation(HashSet<Car> consist, Vector3 targetPos)
+        {
+            Location? best = null;
+            float bestDistSq = float.MaxValue;
+            foreach (Car c in consist)
+            {
+                if (c == null) continue;
+                if (c.LocationF.IsValid)
+                {
+                    float d = (Graph.Shared.GetPosition(c.LocationF) - targetPos).sqrMagnitude;
+                    if (d < bestDistSq) { bestDistSq = d; best = c.LocationF; }
+                }
+                if (c.LocationR.IsValid)
+                {
+                    float d = (Graph.Shared.GetPosition(c.LocationR) - targetPos).sqrMagnitude;
+                    if (d < bestDistSq) { bestDistSq = d; best = c.LocationR; }
+                }
+            }
+            return best;
+        }
+
+        private static bool CarOverlapsIntervals(Car car, Dictionary<TrackSegment, List<(float Lo, float Hi)>> segIntervals)
+        {
+            TrackSegment segF = car.LocationF.segment;
+            TrackSegment segR = car.LocationR.segment;
+            const float margin = 1.0f;
+
+            if (segF != null && segF == segR)
+            {
+                if (!segIntervals.TryGetValue(segF, out var intervals))
+                    return false;
+                float segLen = segF.GetLength();
+                float a = DistFromA(car.LocationF, segLen);
+                float b = DistFromA(car.LocationR, segLen);
+                float carLo = Mathf.Min(a, b);
+                float carHi = Mathf.Max(a, b);
+                foreach (var (lo, hi) in intervals)
+                {
+                    if (carHi >= lo - margin && carLo <= hi + margin)
+                        return true;
+                }
+                return false;
+            }
+
+            if (segF != null && segIntervals.TryGetValue(segF, out var intervalsF))
+            {
+                float d = DistFromA(car.LocationF, segF.GetLength());
+                foreach (var (lo, hi) in intervalsF)
+                {
+                    if (d >= lo - margin && d <= hi + margin)
+                        return true;
+                }
+            }
+
+            if (segR != null && segIntervals.TryGetValue(segR, out var intervalsR))
+            {
+                float d = DistFromA(car.LocationR, segR.GetLength());
+                foreach (var (lo, hi) in intervalsR)
+                {
+                    if (d >= lo - margin && d <= hi + margin)
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         public void Forget(string locoId)
