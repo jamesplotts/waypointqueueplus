@@ -91,7 +91,10 @@ namespace WaypointQueue
                 var ordersHelper = autoEngineerService.GetOrdersHelper(loco);
                 if (ordersHelper.Mode != AutoEngineerMode.Waypoint || maxSpeedMph.HasValue)
                 {
-                    ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: maxSpeedMph, null, null);
+                    // Avoid vanilla BuildCommand rounding a creeping Manual-mode engine (0.1–5 mph)
+                    // into a permanent 5 mph waypoint speed limit when no speed was explicitly requested.
+                    int? speedToSet = maxSpeedMph ?? (ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35);
+                    ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: speedToSet, null, null);
                 }
             }
 

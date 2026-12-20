@@ -124,7 +124,8 @@ namespace WaypointQueue
                 var ordersHelper = aeService.GetOrdersHelper(loco);
                 if (!aeService.IsInWaypointMode(ordersHelper))
                 {
-                    ordersHelper.SetOrdersValue(Game.Messages.AutoEngineerMode.Waypoint, null, null, null, null);
+                    int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                    ordersHelper.SetOrdersValue(Game.Messages.AutoEngineerMode.Waypoint, null, maxSpeedMph: mph, null, null);
                 }
             }
 

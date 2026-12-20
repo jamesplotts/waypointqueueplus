@@ -49,6 +49,10 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.2.2 (2026-12-20)
+- Restore the locomotive's previous Auto Engineer speed limit if a refueling waypoint is stopped, deleted, skipped, paused, or replaced while refueling (instead of leaving it stuck at the 5 mph refueling speed).
+- Avoid clamping a slowly rolling Manual-mode locomotive (`0.1–5 mph`) to a 5 mph waypoint speed limit when switching into Waypoint mode without an explicit speed.
+
 ### 0.2.1 (2026-12-20)
 - **Switch-fight protection fixes:** Moved the `CanSetSwitchAtStep` check to a Postfix restricted to vanilla's switch-throwing radius (`<= 155 m`) so distant, stopped (`0 mph`), station-held, or signal-held trains never claim switches; stopped resetting the 90 s TTL on re-checks; and immediately release claims once the holder finishes/cancels its route or passes the switch.
 - **Auto-enabling Waypoint mode:** Fixed `SetWaypointOrderPrefix` not switching the locomotive into `AutoEngineerMode.Waypoint` when setting a waypoint from Manual/Road/Yard mode (including from the Couple mod), which previously left waypoints queued on a stationary loco.

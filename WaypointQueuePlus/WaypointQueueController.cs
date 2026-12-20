@@ -671,7 +671,8 @@ namespace WaypointQueue
                 AutoEngineerOrdersHelper ordersHelper = _autoEngineerService.GetOrdersHelper(state.Locomotive);
                 if (!_autoEngineerService.IsInWaypointMode(ordersHelper))
                 {
-                    ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, null, null, null);
+                    int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                    ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: mph, null, null);
                 }
                 SendToFirstWaypoint(state, ordersHelper);
                 RestartCoroutine();

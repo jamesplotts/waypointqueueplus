@@ -74,7 +74,10 @@ namespace WaypointQueue.Services
 
             waypoint.CurrentlyRefueling = true;
 
-            waypoint.MaxSpeedAfterRefueling = ordersHelper.Orders.MaxSpeedMph;
+            if (waypoint.MaxSpeedAfterRefueling == 0 || ordersHelper.Orders.MaxSpeedMph != waypoint.RefuelingSpeedLimit)
+            {
+                waypoint.MaxSpeedAfterRefueling = ordersHelper.Orders.MaxSpeedMph;
+            }
             // Set speed limit to help prevent train from overrunning waypoint
             int speedWhileRefueling = waypoint.RefuelingSpeedLimit;
             ordersHelper.SetOrdersValue(null, null, maxSpeedMph: speedWhileRefueling, null, null);

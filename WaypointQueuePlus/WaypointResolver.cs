@@ -282,6 +282,18 @@ namespace WaypointQueue
 
         public bool CleanupBeforeRemovingWaypoint(ManagedWaypoint wp)
         {
+            if (wp.CurrentlyRefueling && wp.Locomotive != null)
+            {
+                var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
+                if (autoEngineerService.IsInWaypointMode(ordersHelper) && ordersHelper.Orders.MaxSpeedMph == wp.RefuelingSpeedLimit)
+                {
+                    int restoreMph = wp.MaxSpeedAfterRefueling > 0 ? wp.MaxSpeedAfterRefueling : 35;
+                    ordersHelper.SetOrdersValue(null, null, maxSpeedMph: restoreMph, null, null);
+                    ModLocator.Loader.Log($"Restored {wp.Locomotive.Ident} max speed to {restoreMph} mph after aborting refuel");
+                }
+                wp.CurrentlyRefueling = false;
+            }
+
             if (_locoIdsWithTroubleRefuelingByWaypointLocoId.ContainsKey(wp.Locomotive.id))
             {
                 foreach (var locoId in _locoIdsWithTroubleRefuelingByWaypointLocoId[wp.Locomotive.id])
