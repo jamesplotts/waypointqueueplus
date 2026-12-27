@@ -23,6 +23,7 @@ namespace WaypointQueue
         public WaypointWindow WaypointWindow { get; private set; }
         public RouteManagerWindow RouteManagerWindow { get; private set; }
         public ModSettingsWindow ModSettingsWindow { get; private set; }
+        public KeybindingsWindow KeybindingsWindow { get; private set; }
         internal WaypointPreviewer WaypointPreviewer { get; private set; }
         internal QueueOverlayController QueueOverlayController { get; private set; }
         internal MapWaypointIndicators MapWaypointIndicators { get; private set; }
@@ -87,6 +88,7 @@ namespace WaypointQueue
                 WaypointWindow = waypointQueueGO.AddComponent<WaypointWindow>();
                 RouteManagerWindow = waypointQueueGO.AddComponent<RouteManagerWindow>();
                 ModSettingsWindow = waypointQueueGO.AddComponent<ModSettingsWindow>();
+                KeybindingsWindow = waypointQueueGO.AddComponent<KeybindingsWindow>();
                 WaypointPreviewer = waypointQueueGO.AddComponent<WaypointPreviewer>();
                 QueueOverlayController = waypointQueueGO.AddComponent<QueueOverlayController>();
                 MapWaypointIndicators = waypointQueueGO.AddComponent<MapWaypointIndicators>();
@@ -193,6 +195,7 @@ namespace WaypointQueue
             WaypointWindow.Register();
             RouteManagerWindow.Register();
             ModSettingsWindow.Register();
+            KeybindingsWindow.Register();
         }
 
         public void Log(string str)

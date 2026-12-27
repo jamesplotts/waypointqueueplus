@@ -113,6 +113,18 @@ namespace WaypointQueue.UI
             }
         }
 
+        public void RebuildIfVisible()
+        {
+            if (!WindowManager.Shared.IsWindowOpen(Identifier))
+                return;
+
+            if (_customWindow == null)
+            {
+                _customWindow = WindowManager.Shared.GetCustomWindow(Identifier);
+            }
+            _customWindow?.Rebuild();
+        }
+
         private void Save()
         {
             Settings.Save();
@@ -502,21 +514,23 @@ namespace WaypointQueue.UI
                     Settings.Input.EnableShortcutHotkeys();
                 }
                 Save();
-                _customWindow.Rebuild();
+                _customWindow?.Rebuild();
+                ModLocator.Loader.KeybindingsWindow?.RebuildIfVisible();
             }));
         }
 
         private void DidRebind()
         {
-            if (!FindConflicts(RebindableActions).Equals(_conflicts))
+            Save();
+            if (!FindConflicts(RebindableActions).SetEquals(_conflicts))
             {
                 ModLocator.Loader.LogDebug("Conflicts changed, rebuilding");
                 _keybindBuilder.Rebuild();
             }
-            Save();
+            ModLocator.Loader.KeybindingsWindow?.RebuildIfVisible();
         }
 
-        private static HashSet<InputAction> FindConflicts(IEnumerable<InputAction> actions)
+        internal static HashSet<InputAction> FindConflicts(IEnumerable<InputAction> actions)
         {
             HashSet<InputAction> hashSet = new HashSet<InputAction>();
             GameInput shared = GameInput.Shared;

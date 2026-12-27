@@ -15,7 +15,7 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 - **Route distance, ETA, and reversal warning:** Shows remaining distance and rough ETA on the active waypoint, plus an amber reversal indicator with a one-click **Reroute** button when Auto Engineer plans reversals.
 - **Inline error recovery:** **Retry**, **Skip**, **Reroute**, and **Details** buttons right on the waypoint card when an error pauses execution.
 - **Consist cut preview:** Uncouple steps preview which cars in the current consist match the cut before the train arrives.
-- **Quick workflow actions:** **Add industry track…** (searchable picker without moving the camera), **Save queue as route…**, **Append saved route…**, **Duplicate waypoint**, **Reverse queue order**, and a collapsible **Recent history** log per locomotive.
+- **Quick workflow actions:** **Add industry track…** (searchable picker without moving the camera), **Save queue as route…**, **Append saved route…**, **Duplicate waypoint**, **Reverse queue order**, a **Key Bindings & Help** window (`?` / **Keys**) with live rebinding, and a collapsible **Recent history** log per locomotive.
 
 ### Operations & Routing
 - **Pause / Resume & Hold after current:** Pause any locomotive's queue without losing its waypoints, or check **Hold after current** to stop automatically after waypoint #1 completes. Optional setting makes the vanilla **Stop** button pause instead of deleting waypoint #1.
@@ -48,6 +48,10 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **PrinceOfPluto** (MIT License). Waypoint Queue Plus additions by **jamesplotts** (MIT License). Uses Harmony by Andreas Pardeike (MIT License). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ## Changelog
+
+### 0.3.0 (2026-12-27)
+- Added a **Key Bindings & Help** window accessible directly from the Waypoints window (`?` button in the header and Conductor banner, **Keys** button on the empty-queue and no-locomotive screens, and **Key bindings…** in the `⋯` menu).
+- Displays all active Waypoint Queue Plus hotkeys with plain-English descriptions, lets you click any binding to rebind it in place (with conflict detection, a **Use legacy hotkey options** switch, and **Reset Key Bindings**), and lists built-in shortcuts and tips (orientation cycling, map pin clicks, Shift/Ctrl reorder and step modifiers, etc.).
 
 ### 0.2.2 (2026-12-20)
 - Restore the locomotive's previous Auto Engineer speed limit if a refueling waypoint is stopped, deleted, skipped, paused, or replaced while refueling (instead of leaving it stuck at the 5 mph refueling speed).

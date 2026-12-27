@@ -271,6 +271,15 @@ namespace WaypointQueue.UI
                 if (selectedLocomotive == null)
                 {
                     builder.AddLabel("No locomotive is currently selected").HorizontalTextAlignment(TMPro.HorizontalAlignmentOptions.Center);
+                    builder.Spacer(8f);
+                    builder.HStack(row =>
+                    {
+                        row.Spacer();
+                        row.AddButtonCompact("Keys", () => ModLocator.Loader.KeybindingsWindow.Toggle());
+                        row.Spacer(6f);
+                        row.AddButtonCompact("Settings", () => ModLocator.Loader.ModSettingsWindow.Toggle());
+                        row.Spacer();
+                    });
                     return;
                 }
 
@@ -297,6 +306,8 @@ namespace WaypointQueue.UI
                             row.Spacer(6f);
                             row.AddButtonCompact("Load route...", () => PresentAppendRouteModal(selectedLocomotive));
                         }
+                        row.Spacer(6f);
+                        row.AddButtonCompact("Keys", () => ModLocator.Loader.KeybindingsWindow.Toggle());
                         row.Spacer(6f);
                         row.AddButtonCompact("Settings", () => ModLocator.Loader.ModSettingsWindow.Toggle());
                         row.Spacer();
@@ -336,6 +347,10 @@ namespace WaypointQueue.UI
                             RebuildWithScroll();
                         });
                     }
+
+                    headerBuilder.AddButtonCompact("?", () => ModLocator.Loader.KeybindingsWindow.Toggle())
+                        .Width(26f).Height(28f)
+                        .Tooltip("Key Bindings & Help", "View or change Waypoint Queue Plus hotkeys and shortcuts");
 
                     List<DropdownMenu.RowData> options = [];
                     List<Action> actions = [];
@@ -385,6 +400,7 @@ namespace WaypointQueue.UI
                             WaypointQueueController.Shared.ReverseQueue(selectedLocomotive.id));
                     }
                     AddOpt(new("Refresh", "Forces a refresh of the waypoint window"), () => RebuildWithScroll());
+                    AddOpt(new("Key bindings...", "View or change Waypoint Queue Plus hotkeys and shortcuts"), () => ModLocator.Loader.KeybindingsWindow.Toggle());
                     AddOpt(new("Settings...", "Open Waypoint Queue Plus settings"), () => ModLocator.Loader.ModSettingsWindow.Toggle());
                     AddOpt(new("Delete all", "Deletes all waypoints"), () => PresentDeleteAllModal(selectedLocomotive));
 
@@ -2406,6 +2422,10 @@ namespace WaypointQueue.UI
                             RebuildWithScroll();
                         }
                     });
+                    row.Spacer();
+                    row.AddButtonCompact("?", () => ModLocator.Loader.KeybindingsWindow.Toggle())
+                        .Width(26f).Height(28f)
+                        .Tooltip("Key Bindings & Help", "View or change Waypoint Queue Plus hotkeys and shortcuts");
                 });
                 builder.Spacer(10f);
                 return true;

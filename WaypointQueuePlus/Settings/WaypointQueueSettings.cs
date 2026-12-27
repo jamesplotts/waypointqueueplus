@@ -349,6 +349,24 @@ namespace WaypointQueue.Settings
             SaveInputBindings();
         }
 
+        public void ResetInputBindingsToDefaults()
+        {
+            if (Input?.map == null)
+                return;
+
+            foreach (var action in Input.map.actions)
+            {
+                action.RemoveAllBindingOverrides();
+            }
+
+            if (UseLegacyHotkeyOptions)
+            {
+                Input.EnableLegacyHotkeys();
+            }
+
+            Save();
+        }
+
         public void ResetToDefaults()
         {
             Input.Dispose();
