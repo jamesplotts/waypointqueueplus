@@ -44,6 +44,18 @@ namespace WaypointQueue.UI
 
         private static readonly Dictionary<string, List<DropdownOption>> _opsDestinationOptionsByWaypointId = [];
 
+        public static void ClearStaticCaches()
+        {
+            panelsByWaypointId.Clear();
+            _opsDestinationOptionsByWaypointId.Clear();
+        }
+
+        public static void EvictDestinationOptionsCache(string waypointId)
+        {
+            if (!string.IsNullOrEmpty(waypointId))
+                _opsDestinationOptionsByWaypointId.Remove(waypointId);
+        }
+
         private static CrewsPanelBuilder _crewsPanelBuilder => new();
 
         private string _selectedLocomotiveId;

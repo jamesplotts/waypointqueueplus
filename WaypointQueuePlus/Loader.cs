@@ -39,6 +39,8 @@ namespace WaypointQueue
         public static string QueueStorageGOName = "WaypointQueueStateStorage";
         public static string RouteStorageGOName = "WaypointQueueRouteStorage";
 
+        private IDisposable _mapDidLoadSub;
+
         public void OnModLoad(IModContext modContext)
         {
             if (ModContext != null)
@@ -69,7 +71,7 @@ namespace WaypointQueue
             ModLocator.ServiceProvider = ServiceProvider;
             ConfigureServices();
 
-            EventBus.Subscribe<MapDidLoadEvent>(OnMapDidLoad);
+            _mapDidLoadSub = EventBus.Subscribe<MapDidLoadEvent>(OnMapDidLoad);
 
             HarmonyInstance = new Harmony(ModContext.ModIdentifier);
             //Harmony.DEBUG = true;
@@ -166,7 +168,11 @@ namespace WaypointQueue
 
         public void OnModUnload()
         {
+            _mapDidLoadSub?.Dispose();
+            _mapDidLoadSub = null;
             ModLocator.Settings.Save();
+            ModLocator.Settings?.Input?.Dispose();
+            WaypointWindow.ClearStaticCaches();
 
             Services.SwitchClaimRegistry.Clear();
             Patches.PatchWaypointQueueHudButton.Cleanup();

@@ -49,6 +49,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.3.1 (2026-12-27)
+- Fix memory leaks: evict destination dropdown cache entries on waypoint removal and map unload, clear reroute tracking on map unload, and dispose the MapDidLoadEvent subscription and InputActionAsset on mod unload.
+
 ### 0.3.0 (2026-12-27)
 - Added a **Key Bindings & Help** window accessible directly from the Waypoints window (`?` button in the header and Conductor banner, **Keys** button on the empty-queue and no-locomotive screens, and **Key bindings…** in the `⋯` menu).
 - Displays all active Waypoint Queue Plus hotkeys with plain-English descriptions, lets you click any binding to rebind it in place (with conflict detection, a **Use legacy hotkey options** switch, and **Reset Key Bindings**), and lists built-in shortcuts and tips (orientation cycling, map pin clicks, Shift/Ctrl reorder and step modifiers, etc.).

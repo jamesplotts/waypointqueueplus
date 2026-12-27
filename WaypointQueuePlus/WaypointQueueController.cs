@@ -92,6 +92,9 @@ namespace WaypointQueue
             _pendingRouteOccupancyCheck.Clear();
             _rerouteRetriedForOccupancy.Clear();
             _suppressRouteMessagesUntilByLocoId.Clear();
+            _timeSinceLastRerouteByLocoId.Clear();
+            _rerouteRequestLocoIdQueue.Clear();
+            WaypointWindow.ClearStaticCaches();
             ConductorBridge.ResetCache();
         }
 
@@ -615,6 +618,7 @@ namespace WaypointQueue
             }
 
             state.Waypoints.RemoveAt(index);
+            WaypointWindow.EvictDestinationOptionsCache(waypoint.Id);
 
             if (state.Waypoints.Count == 0)
             {
