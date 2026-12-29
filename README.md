@@ -54,6 +54,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.6.0 (2026-12-28)
+- Added **Wait until train passes (meet / overtake)**: hold in a siding or yard until a chosen locomotive — or **any approaching/overtaking moving train** (AI, WQP, Conductor, or player-driven) — passes alongside and its entire consist (tail car included) clears by at least 120 m, with live distance and clearing progress.
+
 ### 0.5.1 (2026-12-28)
 - Clicking the Waypoint Queue button in the **Engine Roster** now toggles the Waypoints window open and closed for that locomotive (and switches to that locomotive if the window is open on a different one).
 

@@ -34,16 +34,28 @@ namespace WaypointQueue
 
         // Tracks whether the target Conductor train has come close enough before clearing for WaitType.ConductorTrainPass
         private readonly Dictionary<string, (string seenLocoId, float minDist)> _conductorPassStateByWpId = [];
+        private readonly Dictionary<string, TrainPassTracker> _trainPassStateByWpId = [];
         private readonly Dictionary<string, float> _lastPsiLabelUpdateByWpId = [];
         private readonly Dictionary<string, (float lastValue, double lastProgressGameSec)> _loadWaitStateByWpId = [];
         private readonly Dictionary<string, (float lastCondSum, double lastProgressGameSec)> _repairWaitStateByWpId = [];
         private readonly Dictionary<string, float> _mowWaitStartedAtByWpId = [];
         private readonly Dictionary<string, float> _lastWaitLabelUpdateByWpId = [];
 
+        private sealed class TrainPassTracker
+        {
+            public string PassingLocoId;
+            public float MinNearestCarDist = float.MaxValue;
+            public readonly Dictionary<string, float> PrevDistByLocoId = [];
+        }
+
         private const double LoadStallGameSeconds = 2 * 60 * 60;
         private const double NoWaybillGameSeconds = 30 * 60;
         private const float LoadProgressEpsilon = 0.001f;
         private const float MowSettleRealSeconds = 2.5f;
+        private const float TrainPassApproachMeters = 1500f;
+        private const float TrainPassProximityMeters = 180f;
+        private const float TrainPassClearDeltaMeters = 120f;
+        private const float TrainPassMovingSpeedMps = 0.5f;
 
         public void ClearRuntimeState()
         {
@@ -52,6 +64,7 @@ namespace WaypointQueue
             _locoIdsWithTroubleRefuelingByWaypointLocoId.Clear();
             _refuelRetryAttemptsByLocoId.Clear();
             _conductorPassStateByWpId.Clear();
+            _trainPassStateByWpId.Clear();
             _lastPsiLabelUpdateByWpId.Clear();
             _loadWaitStateByWpId.Clear();
             _repairWaitStateByWpId.Clear();
@@ -326,6 +339,7 @@ namespace WaypointQueue
             _lastWaitLabelUpdateByWpId.Remove(wp.Id);
             _lastPsiLabelUpdateByWpId.Remove(wp.Id);
             _conductorPassStateByWpId.Remove(wp.Id);
+            _trainPassStateByWpId.Remove(wp.Id);
             if (wp.CurrentlyRefueling && wp.Locomotive != null)
             {
                 var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
@@ -638,6 +652,11 @@ namespace WaypointQueue
                 return false;
             }
 
+            if (wp.WaitMode == ManagedWaypoint.WaitType.TrainPass)
+            {
+                return TryEndWaitingTrainPass(wp);
+            }
+
             if (TimeWeather.Now.TotalSeconds >= wp.WaitUntilGameTotalSeconds)
             {
                 ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
@@ -835,7 +854,184 @@ namespace WaypointQueue
                 || TryBeginWaitingRepaired(wp)
                 || TryBeginWaitingMowWork(wp)
                 || TryBeginWaitingBrakePipeCharged(wp)
+                || TryBeginWaitingTrainPass(wp)
                 || TryBeginWaitingConductorTrainPass(wp));
+        }
+
+        private bool TryBeginWaitingTrainPass(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.TrainPass)
+                return false;
+
+            string label = "approaching/overtaking train";
+            if (!string.IsNullOrEmpty(wp.WaitForTrainLocoId) && TrainController.Shared.TryGetCarForId(wp.WaitForTrainLocoId, out Car target) && target != null)
+                label = target.Ident.ToString();
+
+            _trainPassStateByWpId[wp.Id] = new TrainPassTracker();
+            wp.StatusLabel = $"Waiting for {label} to pass";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting for {label} to pass");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryEndWaitingTrainPass(ManagedWaypoint wp)
+        {
+            BaseLocomotive myLoco = wp?.Locomotive;
+            TrainController controller = TrainController.Shared;
+            if (myLoco == null || controller == null)
+            {
+                _trainPassStateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            if (!_trainPassStateByWpId.TryGetValue(wp.Id, out TrainPassTracker tracker))
+            {
+                tracker = new TrainPassTracker();
+                _trainPassStateByWpId[wp.Id] = tracker;
+            }
+
+            List<Car> myConsist = [.. myLoco.EnumerateCoupled()];
+            HashSet<Car> mySet = [.. myConsist];
+
+            // Phase 2: locked onto a passing train — wait until its ENTIRE consist (tail car included) clears us
+            if (!string.IsNullOrEmpty(tracker.PassingLocoId))
+            {
+                if (!controller.TryGetCarForId(tracker.PassingLocoId, out Car passingCar)
+                    || passingCar == null || passingCar.IsInBardo || mySet.Contains(passingCar))
+                {
+                    ModLocator.Loader.Log($"Loco {myLoco.Ident}: tracked passing train no longer present; resuming.");
+                    _trainPassStateByWpId.Remove(wp.Id);
+                    _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                    wp.FinishWaiting();
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+
+                List<Car> otherConsist = [.. passingCar.EnumerateCoupled()];
+                float nearestDist = MinHorizontalConsistDistance(myConsist, otherConsist);
+                if (nearestDist < tracker.MinNearestCarDist)
+                {
+                    tracker.MinNearestCarDist = nearestDist;
+                }
+
+                float clearTarget = Mathf.Max(tracker.MinNearestCarDist + TrainPassClearDeltaMeters, TrainPassClearDeltaMeters);
+                if (nearestDist >= clearTarget)
+                {
+                    ModLocator.Loader.Log($"Loco {myLoco.Ident}: {passingCar.Ident} cleared ({nearestDist:0} m); done waiting.");
+                    Toast.Present($"{myLoco.DisplayName}: {passingCar.Ident} has passed — continuing", ToastPosition.Bottom);
+                    _trainPassStateByWpId.Remove(wp.Id);
+                    _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                    wp.FinishWaiting();
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+
+                UpdateWaitStatusLabelThrottled(wp, $"Waiting for {passingCar.Ident} to clear ({RouteAdvisorService.FormatDistance(nearestDist)})");
+                return false;
+            }
+
+            // Phase 1: waiting for specific train or any approaching/overtaking train
+            if (!string.IsNullOrEmpty(wp.WaitForTrainLocoId))
+            {
+                if (!controller.TryGetCarForId(wp.WaitForTrainLocoId, out Car targetCar)
+                    || targetCar == null || targetCar.IsInBardo || mySet.Contains(targetCar))
+                {
+                    ModLocator.Loader.Log($"Loco {myLoco.Ident}: target train {wp.WaitForTrainLocoId} not found; finishing wait.");
+                    _trainPassStateByWpId.Remove(wp.Id);
+                    _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                    wp.FinishWaiting();
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+
+                List<Car> targetConsist = [.. targetCar.EnumerateCoupled()];
+                float dist = MinHorizontalConsistDistance(myConsist, targetConsist);
+                bool moving = targetConsist.Any(c => Mathf.Abs(c.velocity) > TrainPassMovingSpeedMps);
+
+                if (dist <= TrainPassProximityMeters && moving)
+                {
+                    tracker.PassingLocoId = targetCar.id;
+                    tracker.MinNearestCarDist = dist;
+                    ModLocator.Loader.Log($"Loco {myLoco.Ident}: {targetCar.Ident} is passing ({dist:0} m)");
+                    UpdateWaitStatusLabelThrottled(wp, $"Waiting for {targetCar.Ident} to clear ({RouteAdvisorService.FormatDistance(dist)})");
+                    return false;
+                }
+
+                UpdateWaitStatusLabelThrottled(wp, $"Waiting for {targetCar.Ident} ({RouteAdvisorService.FormatDistance(dist)})");
+                return false;
+            }
+
+            // "Any approaching / overtaking train"
+            HashSet<Car> seen = [.. myConsist];
+            BaseLocomotive closestApproaching = null;
+            float closestApproachingDist = float.MaxValue;
+
+            foreach (BaseLocomotive other in controller.Cars.OfType<BaseLocomotive>())
+            {
+                if (other == null || other.IsInBardo || other.set == null || seen.Contains(other))
+                    continue;
+
+                List<Car> otherConsist = [.. other.EnumerateCoupled()];
+                seen.UnionWith(otherConsist);
+
+                bool moving = otherConsist.Any(c => Mathf.Abs(c.velocity) > TrainPassMovingSpeedMps);
+                float dist = MinHorizontalConsistDistance(myConsist, otherConsist);
+                bool hadPrev = tracker.PrevDistByLocoId.TryGetValue(other.id, out float prevDist);
+                tracker.PrevDistByLocoId[other.id] = dist;
+
+                if (!moving)
+                    continue;
+
+                if (dist <= TrainPassProximityMeters)
+                {
+                    tracker.PassingLocoId = other.id;
+                    tracker.MinNearestCarDist = dist;
+                    ModLocator.Loader.Log($"Loco {myLoco.Ident}: {other.Ident} is passing ({dist:0} m)");
+                    UpdateWaitStatusLabelThrottled(wp, $"Waiting for {other.Ident} to clear ({RouteAdvisorService.FormatDistance(dist)})");
+                    return false;
+                }
+
+                bool approaching = hadPrev && dist < prevDist - 0.25f && dist <= TrainPassApproachMeters;
+                if (approaching && dist < closestApproachingDist)
+                {
+                    closestApproaching = other;
+                    closestApproachingDist = dist;
+                }
+            }
+
+            if (closestApproaching != null)
+            {
+                UpdateWaitStatusLabelThrottled(wp, $"Waiting for {closestApproaching.Ident} ({RouteAdvisorService.FormatDistance(closestApproachingDist)})");
+            }
+            else
+            {
+                UpdateWaitStatusLabelThrottled(wp, "Waiting for approaching/overtaking train");
+            }
+            return false;
+        }
+
+        private static float MinHorizontalConsistDistance(List<Car> consistA, List<Car> consistB)
+        {
+            float bestSqr = float.MaxValue;
+            foreach (Car a in consistA)
+            {
+                if (a == null) continue;
+                Vector3 pa = a.GetCenterPosition();
+                foreach (Car b in consistB)
+                {
+                    if (b == null) continue;
+                    Vector3 pb = b.GetCenterPosition();
+                    float dx = pa.x - pb.x;
+                    float dz = pa.z - pb.z;
+                    float sqr = dx * dx + dz * dz;
+                    if (sqr < bestSqr)
+                        bestSqr = sqr;
+                }
+            }
+            return bestSqr == float.MaxValue ? float.MaxValue : Mathf.Sqrt(bestSqr);
         }
 
         private bool TryBeginWaitingUntilMorningOrTomorrow(ManagedWaypoint wp)

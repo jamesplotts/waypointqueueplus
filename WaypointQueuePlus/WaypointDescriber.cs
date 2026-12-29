@@ -149,6 +149,11 @@ namespace WaypointQueue
                     return "wait until tomorrow";
                 case WaitType.MowWorkDone:
                     return "wait for MoW work";
+                case WaitType.TrainPass:
+                    if (!string.IsNullOrEmpty(waypoint.WaitForTrainLocoId) && TrainController.Shared != null
+                        && TrainController.Shared.TryGetCarForId(waypoint.WaitForTrainLocoId, out Car trainCar))
+                        return $"wait for {trainCar.Ident} to pass";
+                    return "wait for train to pass";
                 case WaitType.BrakePipeCharged:
                     return $"charge air to {waypoint.WaitBrakePipePsi} psi";
                 case WaitType.ConductorTrainPass:

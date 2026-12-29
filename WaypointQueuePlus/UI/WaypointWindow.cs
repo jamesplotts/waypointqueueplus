@@ -2343,6 +2343,15 @@ namespace WaypointQueue.UI
                         float psi = _carService?.GetMinimumBrakePipePsi(waypoint.Locomotive) ?? 0f;
                         label = $"brake pipe {psi:0} / {waypoint.WaitBrakePipePsi} psi";
                     }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
+                    {
+                        string status = waypoint.StatusLabel ?? "";
+                        if (status.StartsWith("Waiting for ", StringComparison.OrdinalIgnoreCase))
+                            status = status.Substring("Waiting for ".Length);
+                        label = !string.IsNullOrEmpty(status)
+                            ? status
+                            : "approaching/overtaking train passes";
+                    }
                     else if (waypoint.WaitMode == ManagedWaypoint.WaitType.ConductorTrainPass)
                     {
                         string targetName = "any Conductor train";
@@ -2385,6 +2394,7 @@ namespace WaypointQueue.UI
                     ("Until repaired", ManagedWaypoint.WaitType.CarsRepaired),
                     ("Until MoW work done", ManagedWaypoint.WaitType.MowWorkDone),
                     ("Until brake pipe charged", ManagedWaypoint.WaitType.BrakePipeCharged),
+                    ("Until train passes (meet / overtake)", ManagedWaypoint.WaitType.TrainPass),
                 ];
                 if (ConductorBridge.IsConductorLoaded)
                 {
@@ -2453,6 +2463,34 @@ namespace WaypointQueue.UI
                         onWaypointChange(waypoint);
                     }).Disable(waypoint.WaitBrakePipePsi >= 85).Width(24f);
                 }));
+            }
+
+            if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
+            {
+                List<string> labels = ["Any approaching / overtaking train"];
+                List<string> ids = [""];
+                if (TrainController.Shared != null)
+                {
+                    HashSet<Car> ownConsist = waypoint.Locomotive != null ? [.. waypoint.Locomotive.EnumerateCoupled()] : [];
+                    var otherLocos = TrainController.Shared.Cars
+                        .OfType<BaseLocomotive>()
+                        .Where(l => l != null && !l.IsInBardo && !ownConsist.Contains(l))
+                        .OrderBy(l => l.Ident.ToString(), StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    foreach (var l in otherLocos)
+                    {
+                        string movingTag = Mathf.Abs(l.velocity) > 0.5f ? " (moving)" : "";
+                        labels.Add($"{l.DisplayName}{movingTag}");
+                        ids.Add(l.id);
+                    }
+                }
+                int idx = Math.Max(0, ids.IndexOf(waypoint.WaitForTrainLocoId ?? ""));
+                var trainPassField = builder.AddField("Train", builder.AddDropdown(labels, idx, chosen =>
+                {
+                    waypoint.WaitForTrainLocoId = ids[chosen];
+                    onWaypointChange(waypoint);
+                }));
+                AddLabelOnlyTooltip(trainPassField, "Wait for train to pass", "Waits until the selected train (or any approaching/overtaking moving train) passes alongside and its entire consist clears by at least 120 m.");
             }
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.ConductorTrainPass && ConductorBridge.IsConductorLoaded)

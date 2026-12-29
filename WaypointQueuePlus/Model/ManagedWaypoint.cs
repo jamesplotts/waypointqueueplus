@@ -86,7 +86,8 @@ namespace WaypointQueue
             CarsRepaired,
             UntilMorning,
             UntilTomorrow,
-            MowWorkDone
+            MowWorkDone,
+            TrainPass
         }
 
         public enum MowWorkCarAction
@@ -456,6 +457,7 @@ namespace WaypointQueue
         public LoadStatusFilter MatchLoadStatus { get; set; } = LoadStatusFilter.Loaded;
         public int WaitBrakePipePsi { get; set; } = 65;
         public string WaitForConductorLocoId { get; set; } = string.Empty;
+        public string WaitForTrainLocoId { get; set; } = string.Empty;
         public bool StartConductorOnComplete { get; set; }
         public MowWorkCarAction MowAction { get; set; } = MowWorkCarAction.None;
         public int MowMaintainToClass { get; set; } = 0;
@@ -673,6 +675,7 @@ namespace WaypointQueue
             WaitForDurationMinutes = 0;
             WaitUntilGameTotalSeconds = 0;
             WaitForConductorLocoId = "";
+            WaitForTrainLocoId = "";
         }
 
         /// <summary>
@@ -859,6 +862,7 @@ namespace WaypointQueue
                    MatchLoadStatus == other.MatchLoadStatus &&
                    WaitBrakePipePsi == other.WaitBrakePipePsi &&
                    WaitForConductorLocoId == other.WaitForConductorLocoId &&
+                   (WaitForTrainLocoId ?? "") == (other.WaitForTrainLocoId ?? "") &&
                    StartConductorOnComplete == other.StartConductorOnComplete &&
                    MowAction == other.MowAction &&
                    MowMaintainToClass == other.MowMaintainToClass &&
@@ -972,6 +976,7 @@ namespace WaypointQueue
                 [ValueKeys.MatchLoadStatus] = Value.Int((int)MatchLoadStatus),
                 [ValueKeys.WaitBrakePipePsi] = Value.Int(WaitBrakePipePsi),
                 [ValueKeys.WaitForConductorLocoId] = Value.String(WaitForConductorLocoId ?? ""),
+                [ValueKeys.WaitForTrainLocoId] = Value.String(WaitForTrainLocoId ?? ""),
                 [ValueKeys.StartConductorOnComplete] = Value.Bool(StartConductorOnComplete),
                 [ValueKeys.MowAction] = Value.Int((int)MowAction),
                 [ValueKeys.MowMaintainToClass] = Value.Int(MowMaintainToClass),
@@ -1156,6 +1161,11 @@ namespace WaypointQueue
                 waypoint.WaitForConductorLocoId = condLocoVal.StringValue ?? "";
             }
 
+            if (dict.TryGetValue(ValueKeys.WaitForTrainLocoId, out Value trainLocoVal) && !trainLocoVal.IsNull)
+            {
+                waypoint.WaitForTrainLocoId = trainLocoVal.StringValue ?? "";
+            }
+
             if (dict.TryGetValue(ValueKeys.StartConductorOnComplete, out Value startCondVal) && !startCondVal.IsNull)
             {
                 waypoint.StartConductorOnComplete = startCondVal.BoolValue;
@@ -1278,6 +1288,7 @@ namespace WaypointQueue
             internal static string MatchLoadStatus = "wqp_match_load_status";
             internal static string WaitBrakePipePsi = "wqp_wait_brake_pipe_psi";
             internal static string WaitForConductorLocoId = "wqp_wait_conductor_loco_id";
+            internal static string WaitForTrainLocoId = "wqp_wait_train_loco_id";
             internal static string StartConductorOnComplete = "wqp_start_conductor_on_complete";
             internal static string MowAction = "wqp_mow_action";
             internal static string MowMaintainToClass = "wqp_mow_maintain_to_class";
