@@ -59,6 +59,24 @@ namespace WaypointQueue
         private readonly Dictionary<string, float> _suppressRouteMessagesUntilByLocoId = [];
         private readonly Dictionary<string, float> _lapStartTimeByLocoId = [];
 
+        private sealed class QueueClipboardData
+        {
+            public string SourceLabel;
+            public List<KeyValue.Runtime.Value> WaypointValues = [];
+            public bool RepeatQueue;
+            public int RepeatMaxLaps;
+            public string RepeatUntilTimeString = "";
+            public string ChainRouteId = "";
+            public bool? SmartSignals;
+        }
+
+        private QueueClipboardData _clipboard;
+
+        public bool HasClipboardQueue => _clipboard != null && _clipboard.WaypointValues.Count > 0;
+        public string ClipboardSummary => HasClipboardQueue
+            ? $"{_clipboard.WaypointValues.Count} from {_clipboard.SourceLabel}"
+            : "";
+
         private void Awake()
         {
             _waypointResolver = ModLocator.ServiceProvider.GetService<WaypointResolver>();
@@ -98,6 +116,7 @@ namespace WaypointQueue
             _rerouteRetriedForOccupancy.Clear();
             _suppressRouteMessagesUntilByLocoId.Clear();
             _lapStartTimeByLocoId.Clear();
+            _clipboard = null;
             _timeSinceLastRerouteByLocoId.Clear();
             _rerouteRequestLocoIdQueue.Clear();
             WaypointWindow.ClearStaticCaches();
@@ -473,10 +492,13 @@ namespace WaypointQueue
             ModLocator.Loader.Log($"Trying to {actionName} waypoint for loco {loco.Ident} to {clampedLocation} with {couplingLogSegment}");
 
             LocoWaypointState entry = ModStateManager.Shared.GetLocoWaypointState(loco.id);
-            if (entry.Waypoints.Count == 0 && entry.IsPaused)
+            bool wasEmpty = entry.Waypoints.Count == 0;
+            if (wasEmpty && entry.IsPaused)
             {
                 entry.IsPaused = false;
             }
+
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
 
             ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWaypoint);
             _refuelService.CheckNearbyFuelLoaders(waypoint);
@@ -514,9 +536,150 @@ namespace WaypointQueue
                 entry.Waypoints.Add(waypoint);
             }
 
+            if (startPaused)
+            {
+                entry.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
             ModLocator.Loader.LogDebug($"Saving loco queue state after adding waypoint for loco id: {loco.id}");
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, entry);
             ModLocator.Loader.Log($"Added waypoint for {waypoint.Locomotive.Ident} to {waypoint.Location} with coupling to {orderWaypoint.CoupleToCarId ?? "none"} on end {(waypoint.CoupleToCarEnd.HasValue ? waypoint.CoupleToCarEnd.Value : "null")} with arriving end {waypoint.ArrivingEnd} and body toward {waypoint.BodyToward}");
+            RestartCoroutine();
+        }
+
+        private static bool ShouldStartPausedForPlanning()
+        {
+            return ModLocator.Settings.StartPausedWhenWindowOpen
+                && WaypointWindow.Shared != null
+                && WaypointWindow.Shared.IsVisible;
+        }
+
+        internal void AddRefuelStopWaypoint(BaseLocomotive loco, RefuelService.RefuelStopOption stop, int refuelBelowPercent)
+        {
+            if (loco == null || !stop.TrackLocation.IsValid)
+                return;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(stop.TrackLocation.Clamped()), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                SerializableRefuelPoint = new SerializableVector3(stop.GamePoint.x, stop.GamePoint.y, stop.GamePoint.z),
+                RefuelIndustryId = stop.IndustryId,
+                RefuelLoaderRegisteredId = stop.LoaderRegisteredId,
+                RefuelLoadId = stop.LoadId,
+                WillRefuel = true,
+                RefuelBelowPercent = refuelBelowPercent,
+                StopAtWaypoint = true,
+            };
+
+            state.Waypoints.Add(waypoint);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ModLocator.Loader.Log($"WQP: added refuel stop ({stop.Label}, below {refuelBelowPercent}%) for {loco.Ident}");
+            RestartCoroutine();
+        }
+
+        public void CopyQueueToClipboard(BaseLocomotive loco)
+        {
+            if (loco == null) return;
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            if (state.Waypoints.Count == 0)
+            {
+                global::UI.Common.Toast.Present("No waypoints to copy.");
+                return;
+            }
+
+            var clip = new QueueClipboardData
+            {
+                SourceLabel = loco.Ident.ToString(),
+                RepeatQueue = state.RepeatQueue,
+                RepeatMaxLaps = state.RepeatMaxLaps,
+                RepeatUntilTimeString = state.RepeatUntilTimeString ?? "",
+                ChainRouteId = state.ChainRouteId ?? "",
+                SmartSignals = state.SmartSignals,
+            };
+
+            foreach (ManagedWaypoint wp in state.Waypoints)
+            {
+                if (wp.TryCopyForRoute(out ManagedWaypoint cleanCopy, loco: null))
+                {
+                    clip.WaypointValues.Add(cleanCopy.ToPropertyValue());
+                }
+            }
+
+            _clipboard = clip;
+            global::UI.Common.Toast.Present($"Copied {clip.WaypointValues.Count} waypoint{(clip.WaypointValues.Count == 1 ? "" : "s")} from {loco.Ident}.");
+            WaypointWindow.Shared?.RebuildIfVisible();
+        }
+
+        public void PasteQueueFromClipboard(BaseLocomotive loco)
+        {
+            if (loco == null || !HasClipboardQueue) return;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            int pasted = 0;
+            foreach (var val in _clipboard.WaypointValues)
+            {
+                ManagedWaypoint wp = ManagedWaypoint.FromPropertyValue(val);
+                if (wp != null && wp.TryCopyForRoute(out ManagedWaypoint copy, loco: loco))
+                {
+                    state.Waypoints.Add(copy);
+                    pasted++;
+                }
+            }
+
+            if (pasted == 0)
+                return;
+
+            if (wasEmpty)
+            {
+                state.RepeatQueue = _clipboard.RepeatQueue;
+                state.RepeatMaxLaps = _clipboard.RepeatMaxLaps;
+                state.RepeatLapsCompleted = 0;
+                state.RepeatUntilTimeString = _clipboard.RepeatUntilTimeString ?? "";
+                state.RepeatLapAnchorWaypointId = _clipboard.RepeatQueue ? state.Waypoints[0].Id : "";
+                state.ChainRouteId = _clipboard.ChainRouteId ?? "";
+                if (_clipboard.SmartSignals.HasValue)
+                    state.SmartSignals = _clipboard.SmartSignals;
+                if (startPaused)
+                {
+                    state.IsPaused = true;
+                    state.Waypoints[0].StatusLabel = "Paused (planning)";
+                }
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            global::UI.Common.Toast.Present($"Pasted {pasted} waypoint{(pasted == 1 ? "" : "s")} to {loco.Ident}.");
             RestartCoroutine();
         }
 

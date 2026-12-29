@@ -42,6 +42,103 @@ namespace WaypointQueue.Services
         }
 
 
+        internal readonly struct RefuelStopOption
+        {
+            public RefuelStopOption(string label, string areaName, string loadId, string industryId, string loaderRegisteredId, Vector3 gamePoint, Location trackLocation, float distanceMeters, bool outOfStock)
+            {
+                Label = label;
+                AreaName = areaName;
+                LoadId = loadId;
+                IndustryId = industryId;
+                LoaderRegisteredId = loaderRegisteredId;
+                GamePoint = gamePoint;
+                TrackLocation = trackLocation;
+                DistanceMeters = distanceMeters;
+                OutOfStock = outOfStock;
+            }
+
+            public string Label { get; }
+            public string AreaName { get; }
+            public string LoadId { get; }
+            public string IndustryId { get; }
+            public string LoaderRegisteredId { get; }
+            public Vector3 GamePoint { get; }
+            public Location TrackLocation { get; }
+            public float DistanceMeters { get; }
+            public bool OutOfStock { get; }
+        }
+
+        public List<RefuelStopOption> GetAvailableRefuelStops(BaseLocomotive locomotive)
+        {
+            List<RefuelStopOption> results = [];
+            if (locomotive == null || Graph.Shared == null)
+                return results;
+
+            if (_carLoadTargetLoaders.Count == 0)
+            {
+                RebuildCollections();
+            }
+
+            List<string> validLoads = locomotive.CarType.IsLocomotiveSteam
+                ? [WaterLoadId, CoalLoadId]
+                : (locomotive.CarType.IsLocomotiveDiesel ? [DieselLoadId] : [WaterLoadId, CoalLoadId, DieselLoadId]);
+
+            Vector3 locoPos = locomotive.LocationF.GetPosition();
+            HashSet<string> seenKeys = [];
+
+            foreach (CarLoadTargetLoader loader in _carLoadTargetLoaders)
+            {
+                if (loader == null || loader.load == null)
+                    continue;
+                string loadIdLower = loader.load.id?.ToLowerInvariant();
+                if (!validLoads.Contains(loadIdLower))
+                    continue;
+
+                Location trackLoc;
+                try
+                {
+                    if (!Graph.Shared.TryGetLocationFromWorldPoint(loader.transform.position, 10f, out trackLoc))
+                        continue;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (trackLoc.segment == null || !trackLoc.segment.Available || trackLoc.segment.ConstructionState != TrackConstructionState.Complete)
+                    continue;
+
+                Vector3 gamePos = WorldTransformer.WorldToGame(loader.transform.position);
+                string regId = loader.keyValueObject?.RegisteredId ?? "";
+                string dedupKey = !string.IsNullOrEmpty(regId) ? regId : $"{loadIdLower}|{gamePos.x:F0}|{gamePos.z:F0}";
+                if (!seenKeys.Add(dedupKey))
+                    continue;
+
+                string industryId = GetSourceIndustryId(loader);
+                bool outOfStock = !string.IsNullOrEmpty(industryId) && IsLoaderEmpty(industryId, loader.load.id);
+                string areaName = OpsController.Shared?.ClosestAreaForGamePosition(trackLoc.GetPosition())?.name ?? "Unknown";
+                float distMeters = Vector3.Distance(locoPos, trackLoc.GetPosition());
+                string distText = RouteAdvisorService.FormatDistance(distMeters);
+                string loadLabel = GetLabelForLoadId(loader.load.id);
+                string stockSuffix = outOfStock ? " [Empty]" : "";
+                string label = $"{areaName} — {loadLabel} ({distText}){stockSuffix}";
+
+                results.Add(new RefuelStopOption(
+                    label,
+                    areaName,
+                    loader.load.id,
+                    industryId,
+                    regId,
+                    gamePos,
+                    trackLoc.Clamped(),
+                    distMeters,
+                    outOfStock));
+            }
+
+            results.Sort((a, b) => a.DistanceMeters.CompareTo(b.DistanceMeters));
+            return results;
+        }
+
         public void RebuildCollections()
         {
             _carLoadTargetLoaders.Clear();

@@ -71,6 +71,12 @@ namespace WaypointQueue.Settings
         // Collapse queued waypoints into compact one-line summary cards by default
         public bool CompactWaypointCards = true;
 
+        // Show all waypoint fields on expanded cards instead of clean progressive-disclosure action chips
+        public bool ShowAllWaypointFields = false;
+
+        // Start a new queue paused when adding the first waypoint while the Waypoints window is open
+        public bool StartPausedWhenWindowOpen = false;
+
         // Highlight queued waypoint locations on the track for the selected locomotive
         public bool ShowQueuedWaypointMarkers = true;
 

@@ -9,7 +9,10 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 ## What's New Over Waypoint Queue 2.2.2
 
 ### Window & UI
-- **Compact, collapsible waypoint cards:** Queued waypoints #2+ collapse to a clean single-line summary (powered by automatic unnamed-waypoint descriptions like *"Couple with RFP 200547 at Sylva Coal & Lumber"*) with `▸`/`▾` toggles and **Expand / Compact** in the header.
+- **Easy entry points everywhere:** Open any locomotive's queue from its **right-click context menu (Waypoint Queue)**, the **queue button on every Engine Roster row**, the AE Waypoint HUD button, or `Ctrl+G`.
+- **Clean progressive-disclosure cards:** Queued waypoints #2+ collapse to a crisp single-line summary, and expanded cards show only active orders plus a compact **`+ Couple` / `+ Cut` / `+ Wait` / `+ Speed` / `+ Refuel` / `+ MoW` / `⋯`** action bar (classic show-all-toggles layout remains available in Settings).
+- **Pinned top status & bottom quick-add bar:** Always-visible **live AE Engineer status**, **Repeat** / **Loop…** / **Smart ABS** quick toggles at the top, and **`+ Track`** (nearest-first searchable industry/repair/station picker), **`+ Refuel`** (nearest-first coal/water/diesel picker with threshold), **`Copy` / `Paste`** queue transfer, and **`Routes`** pinned at the bottom.
+- **Plan before moving (optional):** Enable **Plan before moving** in Settings to start new queues paused whenever you add the first waypoint while the Waypoints window is open — configure cuts, waits, and repeats calmly, then click **Start**.
 - **Active-queues switcher:** Switch directly between any locomotives that have queued waypoints (with count and `[Paused]`, `[Yielding]`, `[ERR]` indicators) from the top of the Waypoints window.
 - **In-world queued waypoint markers:** Highlights queued waypoint positions on the track for the selected locomotive (toggleable in Settings or the header menu).
 - **Route distance, ETA, and reversal warning:** Shows remaining distance and rough ETA on the active waypoint, plus an amber reversal indicator with a one-click **Reroute** button when Auto Engineer plans reversals.
@@ -50,6 +53,14 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **PrinceOfPluto** (MIT License). Waypoint Queue Plus additions by **jamesplotts** (MIT License). Load/repair progress and Smart ABS signal passing adapted from [Train Orders](https://github.com/paladin2005/qbanrambo-railroader-mods) by **QbanRambo** (MIT License). Uses Harmony by Andreas Pardeike (MIT License). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ## Changelog
+
+### 0.5.0 (2026-12-28)
+- **Usability Overhaul:**
+  - **One-click entry points:** Added **Waypoint Queue** to every locomotive's right-click context menu and a queue button to every row in the **Engine Roster**.
+  - **Progressive-disclosure waypoint cards:** Expanded cards now show only active/configured orders plus a clean **`+ Couple` / `+ Cut` / `+ Wait` / `+ Speed` / `+ Refuel` / `+ MoW` / `⋯`** action-chip bar instead of a wall of unused toggles (a **Classic expanded cards** option in Settings restores the old layout if desired).
+  - **Pinned header & live Engineer status:** Header stays pinned while scrolling, displays live **AE Engineer status** (e.g. *"Waiting for switch"*, *"Waiting for signal"*) via periodic updates, and puts **Repeat**, **Loop…**, and **Smart ABS** toggles right up front.
+  - **Pinned bottom quick-add & Copy/Paste bar:** Always-visible **`+ Track`** (upgraded with town + distance, sorted nearest-first), **`+ Refuel`** (nearest compatible water/coal/diesel loaders with threshold, no camera movement needed), **`Copy` / `Paste`** (2-click queue transfer between locomotives), and **`Routes`** shortcut.
+  - **Plan before moving (optional):** Added **Plan before moving** in Settings so adding the first waypoint while the Waypoints window is open starts the queue paused until you click **Start**.
 
 ### 0.4.0 (2026-12-28)
 - **MoW & Work-Train Automation:**

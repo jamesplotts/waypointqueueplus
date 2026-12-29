@@ -23,8 +23,9 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 
 Portions of Waypoint Queue Plus (freight/MoW load progress tracking, repair
-track progress tracking, and Smart ABS signal passing) are adapted from
-QbanRambo's Train Orders (https://github.com/paladin2005/qbanrambo-railroader-mods):
+track progress tracking, Smart ABS signal passing, and locomotive context-menu
+/ Engine Roster entry-point patterns) are adapted from QbanRambo's Train Orders
+(https://github.com/paladin2005/qbanrambo-railroader-mods):
 
 MIT License
 

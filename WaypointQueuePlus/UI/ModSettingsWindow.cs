@@ -174,6 +174,31 @@ namespace WaypointQueue.UI
             builder.Spacer(8f);
             builder.HStack(row =>
             {
+                row.AddToggle(() => Settings.ShowAllWaypointFields, (bool val) =>
+                {
+                    Settings.ShowAllWaypointFields = val;
+                    Save();
+                    WaypointWindow.Shared?.RebuildIfVisible();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Classic expanded cards (show all waypoint toggles instead of compact + Action chips)");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.StartPausedWhenWindowOpen, (bool val) =>
+                {
+                    Settings.StartPausedWhenWindowOpen = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Plan before moving (start new queues paused when adding waypoints while the Waypoints window is open)");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
                 row.AddToggle(() => Settings.ShowQueuedWaypointMarkers, (bool val) =>
                 {
                     Settings.ShowQueuedWaypointMarkers = val;
