@@ -88,7 +88,8 @@ namespace WaypointQueue
             UntilTomorrow,
             MowWorkDone,
             TrainPass,
-            MinCarCount
+            MinCarCount,
+            CoachesFull
         }
 
         public enum RunAroundSide
@@ -476,6 +477,7 @@ namespace WaypointQueue
         public string WaitForConductorLocoId { get; set; } = string.Empty;
         public string WaitForTrainLocoId { get; set; } = string.Empty;
         public int WaitMinCarCount { get; set; } = 1;
+        public string WaitCoachesOrLeaveAtTime { get; set; } = string.Empty;
         public bool StartConductorOnComplete { get; set; }
         public MowWorkCarAction MowAction { get; set; } = MowWorkCarAction.None;
         public int MowMaintainToClass { get; set; } = 0;
@@ -498,6 +500,12 @@ namespace WaypointQueue
         public bool HasCompletedTurntable { get; set; }
         [JsonIgnore]
         public bool IsTurntableOrder => !string.IsNullOrEmpty(TurntableId);
+
+        // Passenger station order
+        public string StationId { get; set; } = string.Empty;
+        public string StationTrackSpanId { get; set; } = string.Empty;
+        [JsonIgnore]
+        public bool IsStationOrder => !string.IsNullOrEmpty(StationId);
 
         public bool MoveTrainPastWaypoint { get; set; }
         public bool HasMovedPastWaypoint { get; set; }
@@ -711,6 +719,7 @@ namespace WaypointQueue
             WaitUntilGameTotalSeconds = 0;
             WaitForConductorLocoId = "";
             WaitForTrainLocoId = "";
+            WaitCoachesOrLeaveAtTime = "";
         }
 
         /// <summary>
@@ -914,6 +923,7 @@ namespace WaypointQueue
                    WaitForConductorLocoId == other.WaitForConductorLocoId &&
                    (WaitForTrainLocoId ?? "") == (other.WaitForTrainLocoId ?? "") &&
                    WaitMinCarCount == other.WaitMinCarCount &&
+                   (WaitCoachesOrLeaveAtTime ?? "") == (other.WaitCoachesOrLeaveAtTime ?? "") &&
                    StartConductorOnComplete == other.StartConductorOnComplete &&
                    MowAction == other.MowAction &&
                    MowMaintainToClass == other.MowMaintainToClass &&
@@ -931,6 +941,8 @@ namespace WaypointQueue
                    TurntableTenderFirst == other.TurntableTenderFirst &&
                    (TurntableRunState ?? "") == (other.TurntableRunState ?? "") &&
                    HasCompletedTurntable == other.HasCompletedTurntable &&
+                   (StationId ?? "") == (other.StationId ?? "") &&
+                   (StationTrackSpanId ?? "") == (other.StationTrackSpanId ?? "") &&
                    MoveTrainPastWaypoint == other.MoveTrainPastWaypoint &&
                    HasMovedPastWaypoint == other.HasMovedPastWaypoint &&
                    CurrentlyWaitingBeforeCutting == other.CurrentlyWaitingBeforeCutting &&
@@ -1043,6 +1055,7 @@ namespace WaypointQueue
                 [ValueKeys.WaitForConductorLocoId] = Value.String(WaitForConductorLocoId ?? ""),
                 [ValueKeys.WaitForTrainLocoId] = Value.String(WaitForTrainLocoId ?? ""),
                 [ValueKeys.WaitMinCarCount] = Value.Int(WaitMinCarCount),
+                [ValueKeys.WaitCoachesOrLeaveAtTime] = Value.String(WaitCoachesOrLeaveAtTime ?? ""),
                 [ValueKeys.StartConductorOnComplete] = Value.Bool(StartConductorOnComplete),
                 [ValueKeys.MowAction] = Value.Int((int)MowAction),
                 [ValueKeys.MowMaintainToClass] = Value.Int(MowMaintainToClass),
@@ -1058,6 +1071,8 @@ namespace WaypointQueue
                 [ValueKeys.TurntableTenderFirst] = Value.Bool(TurntableTenderFirst),
                 [ValueKeys.TurntableRunState] = Value.String(TurntableRunState ?? ""),
                 [ValueKeys.HasCompletedTurntable] = Value.Bool(HasCompletedTurntable),
+                [ValueKeys.StationId] = Value.String(StationId ?? ""),
+                [ValueKeys.StationTrackSpanId] = Value.String(StationTrackSpanId ?? ""),
                 [ValueKeys.ExcludeMatchingCarsFromCut] = Value.Bool(ExcludeMatchingCarsFromCut),
                 [ValueKeys.MoveTrainPastWaypoint] = Value.Bool(MoveTrainPastWaypoint),
                 [ValueKeys.HasMovedPastWaypoint] = Value.Bool(HasMovedPastWaypoint),
@@ -1327,6 +1342,12 @@ namespace WaypointQueue
                 waypoint.TurntableRunState = ttStateVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.HasCompletedTurntable, out Value ttDoneVal) && !ttDoneVal.IsNull)
                 waypoint.HasCompletedTurntable = ttDoneVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.WaitCoachesOrLeaveAtTime, out Value coachTimeVal) && !coachTimeVal.IsNull)
+                waypoint.WaitCoachesOrLeaveAtTime = coachTimeVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.StationId, out Value stationIdVal) && !stationIdVal.IsNull)
+                waypoint.StationId = stationIdVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.StationTrackSpanId, out Value stationSpanVal) && !stationSpanVal.IsNull)
+                waypoint.StationTrackSpanId = stationSpanVal.StringValue ?? "";
 
             return waypoint;
         }
@@ -1409,6 +1430,7 @@ namespace WaypointQueue
             internal static string WaitForConductorLocoId = "wqp_wait_conductor_loco_id";
             internal static string WaitForTrainLocoId = "wqp_wait_train_loco_id";
             internal static string WaitMinCarCount = "wqp_wait_min_car_count";
+            internal static string WaitCoachesOrLeaveAtTime = "wqp_wait_coaches_leave_at";
             internal static string StartConductorOnComplete = "wqp_start_conductor_on_complete";
             internal static string MowAction = "wqp_mow_action";
             internal static string MowMaintainToClass = "wqp_mow_maintain_to_class";
@@ -1426,6 +1448,8 @@ namespace WaypointQueue
             internal static string TurntableTenderFirst = "wqp_turntable_tender_first";
             internal static string TurntableRunState = "wqp_turntable_run_state";
             internal static string HasCompletedTurntable = "wqp_has_completed_turntable";
+            internal static string StationId = "wqp_station_id";
+            internal static string StationTrackSpanId = "wqp_station_track_span_id";
             internal static string MoveTrainPastWaypoint = "move_train_past_waypoint";
             internal static string HasMovedPastWaypoint = "wqp_has_moved_past_waypoint";
             internal static string CurrentlyWaitingBeforeCutting = "currently_waiting_before_cutting";

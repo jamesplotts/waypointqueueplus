@@ -41,6 +41,7 @@ namespace WaypointQueue
         private readonly Dictionary<string, float> _mowWaitStartedAtByWpId = [];
         private readonly Dictionary<string, float> _lastWaitLabelUpdateByWpId = [];
         private readonly Dictionary<string, TurntableRunner> _turntableRunnersByWpId = [];
+        private readonly Dictionary<string, (string lastSig, double lastChangeGameSec, double leaveAtGameSec, bool hasLeaveAt)> _coachesWaitStateByWpId = [];
 
         private sealed class TrainPassTracker
         {
@@ -50,6 +51,7 @@ namespace WaypointQueue
         }
 
         private const double LoadStallGameSeconds = 2 * 60 * 60;
+        private const double CoachesIdleGameSeconds = 60 * 60;
         private const double NoWaybillGameSeconds = 30 * 60;
         private const float LoadProgressEpsilon = 0.001f;
         private const float MowSettleRealSeconds = 2.5f;
@@ -72,6 +74,7 @@ namespace WaypointQueue
             _mowWaitStartedAtByWpId.Clear();
             _lastWaitLabelUpdateByWpId.Clear();
             _turntableRunnersByWpId.Clear();
+            _coachesWaitStateByWpId.Clear();
         }
 
         private readonly int _refuelTimeoutSeconds = 15;
@@ -376,6 +379,7 @@ namespace WaypointQueue
             _conductorPassStateByWpId.Remove(wp.Id);
             _trainPassStateByWpId.Remove(wp.Id);
             _turntableRunnersByWpId.Remove(wp.Id);
+            _coachesWaitStateByWpId.Remove(wp.Id);
             if (wp.CurrentlyRefueling && wp.Locomotive != null)
             {
                 var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
@@ -709,6 +713,11 @@ namespace WaypointQueue
                 return false;
             }
 
+            if (wp.WaitMode == ManagedWaypoint.WaitType.CoachesFull)
+            {
+                return TryEndWaitingCoachesFull(wp);
+            }
+
             if (TimeWeather.Now.TotalSeconds >= wp.WaitUntilGameTotalSeconds)
             {
                 ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
@@ -907,8 +916,112 @@ namespace WaypointQueue
                 || TryBeginWaitingMowWork(wp)
                 || TryBeginWaitingBrakePipeCharged(wp)
                 || TryBeginWaitingMinCarCount(wp)
+                || TryBeginWaitingCoachesFull(wp)
                 || TryBeginWaitingTrainPass(wp)
                 || TryBeginWaitingConductorTrainPass(wp));
+        }
+
+        private bool TryBeginWaitingCoachesFull(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.CoachesFull || wp.Locomotive == null)
+                return false;
+
+            var (riders, seats) = PassengerService.GetSeats(wp.Locomotive);
+            if (seats <= 0 || riders >= seats)
+                return false;
+
+            double nowGame = TimeWeather.Now.TotalSeconds;
+            bool hasLeaveAt = false;
+            double leaveAtGameSec = 0;
+            string trimmedLeave = (wp.WaitCoachesOrLeaveAtTime ?? "").Trim();
+            if (!string.IsNullOrEmpty(trimmedLeave) && TimetableReader.TryParseTime(trimmedLeave, out TimetableTime leaveTime))
+            {
+                GameDateTime nowDt = TimeWeather.Now;
+                GameDateTime candidate = new GameDateTime(nowDt.Day, 0).AddingMinutes(leaveTime.Minutes);
+                if (candidate.TotalSeconds <= nowGame)
+                    candidate = new GameDateTime(nowDt.Day + 1, 0).AddingMinutes(leaveTime.Minutes);
+                leaveAtGameSec = candidate.TotalSeconds;
+                hasLeaveAt = true;
+            }
+
+            string sig = PassengerService.GetBoardingSignature(wp.Locomotive);
+            _coachesWaitStateByWpId[wp.Id] = (sig, nowGame, leaveAtGameSec, hasLeaveAt);
+
+            string leaveSuffix = hasLeaveAt ? $" · leave by {trimmedLeave}" : "";
+            wp.StatusLabel = $"Boarding ({riders}/{seats} seats{leaveSuffix})";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting for coaches to fill ({riders}/{seats} seats{leaveSuffix})");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryEndWaitingCoachesFull(ManagedWaypoint wp)
+        {
+            if (wp.Locomotive == null)
+                return true;
+
+            var (riders, seats) = PassengerService.GetSeats(wp.Locomotive);
+            if (seats <= 0 || riders >= seats)
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} coaches full ({riders}/{seats}); departing");
+                _coachesWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            double nowGame = TimeWeather.Now.TotalSeconds;
+            if (!_coachesWaitStateByWpId.TryGetValue(wp.Id, out var tracked))
+            {
+                bool hasLeaveAt = false;
+                double leaveAtGameSec = 0;
+                string trimmed = (wp.WaitCoachesOrLeaveAtTime ?? "").Trim();
+                if (!string.IsNullOrEmpty(trimmed) && TimetableReader.TryParseTime(trimmed, out TimetableTime lt))
+                {
+                    GameDateTime nowDt = TimeWeather.Now;
+                    GameDateTime candidate = new GameDateTime(nowDt.Day, 0).AddingMinutes(lt.Minutes);
+                    if (candidate.TotalSeconds <= nowGame)
+                        candidate = new GameDateTime(nowDt.Day + 1, 0).AddingMinutes(lt.Minutes);
+                    leaveAtGameSec = candidate.TotalSeconds;
+                    hasLeaveAt = true;
+                }
+                tracked = (PassengerService.GetBoardingSignature(wp.Locomotive), nowGame, leaveAtGameSec, hasLeaveAt);
+                _coachesWaitStateByWpId[wp.Id] = tracked;
+            }
+
+            if (tracked.hasLeaveAt && nowGame >= tracked.leaveAtGameSec)
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} reached leave-by time {wp.WaitCoachesOrLeaveAtTime} ({riders}/{seats} seats); departing");
+                _coachesWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            string currentSig = PassengerService.GetBoardingSignature(wp.Locomotive);
+            if (currentSig != tracked.lastSig)
+            {
+                tracked = (currentSig, nowGame, tracked.leaveAtGameSec, tracked.hasLeaveAt);
+                _coachesWaitStateByWpId[wp.Id] = tracked;
+            }
+            else if (nowGame - tracked.lastChangeGameSec >= CoachesIdleGameSeconds)
+            {
+                Toast.Present($"{wp.Locomotive.DisplayName}: no passengers boarded for 1 hour ({riders}/{seats} seats) — departing", ToastPosition.Bottom);
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} departing after 1 game hour with no boarding activity ({riders}/{seats} seats)");
+                _coachesWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            string leaveSuffix = tracked.hasLeaveAt && !string.IsNullOrEmpty(wp.WaitCoachesOrLeaveAtTime)
+                ? $" · leave by {wp.WaitCoachesOrLeaveAtTime.Trim()}"
+                : "";
+            UpdateWaitStatusLabelThrottled(wp, $"Boarding ({riders}/{seats} seats{leaveSuffix})");
+            return false;
         }
 
         private bool TryBeginWaitingMinCarCount(ManagedWaypoint wp)

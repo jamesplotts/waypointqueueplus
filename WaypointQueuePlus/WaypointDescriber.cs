@@ -87,9 +87,21 @@ namespace WaypointQueue
             if (steps.Count == 0)
                 steps.Add(waypoint.StopAtWaypoint ? "stop" : "pass");
 
-            string place = Place(waypoint);
-            if (!string.IsNullOrEmpty(place))
-                steps[0] += " at " + place;
+            if (waypoint.IsStationOrder)
+            {
+                var stop = PassengerService.FindStop(waypoint.StationId);
+                string stationName = stop?.DisplayName ?? PassengerService.GetStationName(waypoint.StationId);
+                string trackSuffix = !string.IsNullOrEmpty(waypoint.StationTrackSpanId) && stop != null
+                    ? $" ({PassengerService.GetTrackLabel(stop, waypoint.StationTrackSpanId)})"
+                    : "";
+                steps[0] += $" at {stationName}{trackSuffix}";
+            }
+            else
+            {
+                string place = Place(waypoint);
+                if (!string.IsNullOrEmpty(place))
+                    steps[0] += " at " + place;
+            }
 
             string text = string.Join(", then ", steps);
             return char.ToUpperInvariant(text[0]) + text.Substring(1);
@@ -178,6 +190,10 @@ namespace WaypointQueue
                 case WaitType.MinCarCount:
                     int n = Math.Max(1, waypoint.WaitMinCarCount);
                     return $"wait for {n} car{(n == 1 ? "" : "s")}";
+                case WaitType.CoachesFull:
+                    return string.IsNullOrEmpty(waypoint.WaitCoachesOrLeaveAtTime)
+                        ? "wait until coaches full"
+                        : $"wait until coaches full (or {waypoint.WaitCoachesOrLeaveAtTime})";
                 case WaitType.BrakePipeCharged:
                     return $"charge air to {waypoint.WaitBrakePipePsi} psi";
                 case WaitType.ConductorTrainPass:

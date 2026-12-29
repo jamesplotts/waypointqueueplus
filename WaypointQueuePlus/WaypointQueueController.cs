@@ -126,6 +126,9 @@ namespace WaypointQueue
             _timeSinceLastRerouteByLocoId.Clear();
             _rerouteRequestLocoIdQueue.Clear();
             WaypointWindow.ClearStaticCaches();
+            ConsistSilhouettes.Reset();
+            ConsistForecastService.InvalidateCache();
+            PassengerService.ResetCache();
             ConductorBridge.ResetCache();
         }
 
@@ -697,7 +700,111 @@ namespace WaypointQueue
             }
 
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
             ModLocator.Loader.Log($"WQP: added turntable order ({site.Name} — {TurntableService.ExitLabel(site, exitIndex)}) for {loco.Ident}");
+            RestartCoroutine();
+        }
+
+        internal void AddStationWaypoint(BaseLocomotive loco, global::Model.Ops.PassengerStop stop, string trackSpanId, bool waitCoachesFull, string leaveAtTime)
+        {
+            if (loco == null || stop == null)
+                return;
+
+            Location fallbackLoc = PassengerService.GetFallbackStopLocation(stop, trackSpanId);
+            if (!fallbackLoc.IsValid)
+            {
+                global::UI.Common.Toast.Present($"Couldn't find a valid track for {stop.DisplayName}.");
+                return;
+            }
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(fallbackLoc), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                StationId = stop.identifier,
+                StationTrackSpanId = trackSpanId ?? "",
+                StopAtWaypoint = true,
+            };
+
+            if (waitCoachesFull)
+            {
+                waypoint.WillWait = true;
+                waypoint.WaitMode = ManagedWaypoint.WaitType.CoachesFull;
+                waypoint.WaitCoachesOrLeaveAtTime = (leaveAtTime ?? "").Trim();
+            }
+
+            state.Waypoints.Add(waypoint);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+            PassengerService.KeepUpcomingCoachDestinations(loco, state.Waypoints);
+            ModLocator.Loader.Log($"WQP: added passenger station stop ({stop.DisplayName}, track={PassengerService.GetTrackLabel(stop, trackSpanId)}) for {loco.Ident}");
+            RestartCoroutine();
+        }
+
+        internal void AddWaybillDeliveryWaypoint(BaseLocomotive loco, WaybillDeliveryOption option, bool uncoupleCars)
+        {
+            if (loco == null || option == null || !option.TargetLocation.IsValid)
+                return;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(option.TargetLocation.Clamped()), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                StopAtWaypoint = true,
+                SmartDeadEndEntrance = option.IsDeadEnd,
+                Name = uncoupleCars
+                    ? $"Deliver {option.CarCount} to {option.TrackName}"
+                    : option.TrackName
+            };
+
+            if (uncoupleCars)
+            {
+                waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                waypoint.UncoupleDestinationId = option.PositionId;
+                waypoint.DestinationSearchText = option.TrackName;
+                waypoint.CountUncoupledFromNearestToWaypoint = option.IsDeadEnd;
+            }
+
+            state.Waypoints.Add(waypoint);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+            ModLocator.Loader.Log($"WQP: added waybill delivery ({option.TrackName}, {option.CarCount} cars, uncouple={uncoupleCars}, deadEnd={option.IsDeadEnd}) for {loco.Ident}");
             RestartCoroutine();
         }
 
@@ -1519,13 +1626,32 @@ namespace WaypointQueue
             }
 
             OrderWaypoint orderWaypoint;
-            bool usedSmartDeadEnd = false;
-            if (waypoint.SmartDeadEndEntrance && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            bool usedSpecializedPlan = false;
+            if (waypoint.IsStationOrder && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            {
+                PassengerService.KeepUpcomingCoachDestinations(state.Locomotive, state.Waypoints);
+                var stop = PassengerService.FindStop(waypoint.StationId);
+                if (stop != null && PassengerService.TryPlanStationTarget(state.Locomotive, stop, waypoint.StationTrackSpanId, out Location stationTarget, out bool fellBack, out string stationFailure))
+                {
+                    if (fellBack)
+                    {
+                        global::UI.Common.Toast.Present($"{state.Locomotive?.DisplayName}: chosen track at {stop.DisplayName} wasn't reachable — using shortest route");
+                    }
+                    orderWaypoint = new OrderWaypoint(Graph.LocationToString(stationTarget.Clamped()), null);
+                    usedSpecializedPlan = true;
+                    ModLocator.Loader.Log($"WQP Station: {state.Locomotive?.Ident} routed to {stop.DisplayName} ({PassengerService.GetTrackLabel(stop, waypoint.StationTrackSpanId)})");
+                }
+                else
+                {
+                    orderWaypoint = default;
+                }
+            }
+            else if (waypoint.SmartDeadEndEntrance && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
             {
                 if (SmartSwitchingService.TryPlanSmartDeadEndOrder(state.Locomotive, waypoint.Location, out OrderWaypoint smartOrder, out string smartProblem))
                 {
                     orderWaypoint = smartOrder;
-                    usedSmartDeadEnd = true;
+                    usedSpecializedPlan = true;
                     ModLocator.Loader.Log($"WQP Smart Dead-End: {state.Locomotive?.Ident} pushing cars into dead end at {waypoint.Location}");
                 }
                 else
@@ -1542,9 +1668,9 @@ namespace WaypointQueue
                 orderWaypoint = default;
             }
 
-            if (usedSmartDeadEnd)
+            if (usedSpecializedPlan)
             {
-                // Smart dead-end posed order already planned above
+                // Station or smart dead-end order already planned above
             }
             else if (ModLocator.Settings.EnableWaypointOrientationFeature)
             {

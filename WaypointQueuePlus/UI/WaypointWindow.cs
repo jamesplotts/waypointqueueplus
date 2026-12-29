@@ -11,6 +11,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using TMPro;
+using Track;
 using UI;
 using UI.Builder;
 using UI.Common;
@@ -74,6 +75,7 @@ namespace WaypointQueue.UI
         private readonly HashSet<string> _expandedWaypointIds = [];
         private readonly HashSet<string> _collapsedWaypointIds = [];
         private bool _showHistory;
+        private ForecastRun _currentForecast;
 
         public void Register()
         {
@@ -141,6 +143,7 @@ namespace WaypointQueue.UI
         private void OnQueueDidUpdate(QueueDidUpdate queueDidUpdateEvent)
         {
             ModLocator.Loader.LogDebug($"OnQueueDidUpdate for {queueDidUpdateEvent.LocomotiveId}");
+            ConsistForecastService.InvalidateCache();
             if (IsVisible && _customWindow != null)
             {
                 RebuildWithScroll();
@@ -150,8 +153,12 @@ namespace WaypointQueue.UI
         private void OnWaypointDidUpdate(WaypointDidUpdate waypointDidUpdateEvent)
         {
             ModLocator.Loader.LogDebug($"OnWaypointDidUpdate for {waypointDidUpdateEvent.LocomotiveId}");
+            ConsistForecastService.InvalidateCache();
             if (waypointDidUpdateEvent.LocomotiveId == TrainController.Shared.SelectedLocomotive?.id && panelsByWaypointId.TryGetValue(waypointDidUpdateEvent.WaypointId, out UIPanelBuilder panelBuilder) && IsVisible)
             {
+                BaseLocomotive sel = TrainController.Shared.SelectedLocomotive;
+                LocoWaypointState st = sel != null ? ModStateManager.Shared.GetLocoWaypointState(sel.id) : null;
+                _currentForecast = sel != null && st != null ? ConsistForecastService.Run(sel, st.Waypoints) : null;
                 ModLocator.Loader.LogDebug($"Rebuilding single waypoint {waypointDidUpdateEvent.WaypointId} for {TrainController.Shared.SelectedLocomotive.Ident}");
                 panelBuilder.Rebuild();
             }
@@ -160,6 +167,7 @@ namespace WaypointQueue.UI
         private void OnWaypointWasAppended(WaypointWasAppended waypointWasAppendedEvent)
         {
             ModLocator.Loader.LogDebug($"OnWaypointWasAppended for {waypointWasAppendedEvent.LocomotiveId}");
+            ConsistForecastService.InvalidateCache();
             if (!String.IsNullOrEmpty(waypointWasAppendedEvent.RouteId))
             {
                 return;
@@ -343,6 +351,8 @@ namespace WaypointQueue.UI
             // Pinned top header & status bar
             BuildQueueTopBar(builder, selectedLocomotive, locoWaypointState, waypointList);
 
+            _currentForecast = ConsistForecastService.Run(selectedLocomotive, waypointList);
+
             // Scrollable waypoint list + history
             builder.VScrollView(scroll =>
             {
@@ -461,8 +471,15 @@ namespace WaypointQueue.UI
                     MapWaypointIndicators.Shared?.Refresh();
                     headerBuilder.Rebuild();
                 });
-                AddOpt(new("Add industry track...", "Append a waypoint for an industry track without moving the camera"), () =>
+                AddOpt(new("Add industry track...", "Append a waypoint for an industry track or passenger station without moving the camera"), () =>
                     PresentAddIndustryTrackModal(selectedLocomotive));
+                AddOpt(new("Add passenger station...", "Append a passenger station stop with platform track selection and boarding wait"), () =>
+                    PresentAddStationModal(selectedLocomotive));
+                if (WaybillDeliveryService.HasActiveWaybills(selectedLocomotive))
+                {
+                    AddOpt(new("Deliver waybills...", "Queue one-click delivery stops for cars with active waybills in this consist"), () =>
+                        PresentDeliverWaybillsModal(selectedLocomotive));
+                }
                 AddOpt(new("Add refuel stop...", "Append a coal, water, or diesel refuel stop without moving the camera"), () =>
                     PresentAddRefuelStopModal(selectedLocomotive));
                 if (TurntableService.GetSites().Count > 0)
@@ -530,10 +547,16 @@ namespace WaypointQueue.UI
             builder.HStack(row =>
             {
                 row.AddButtonCompact("+ Track", () => PresentAddIndustryTrackModal(selectedLocomotive))
-                    .Tooltip("Add track waypoint", "Append an industry, station, or repair track without moving the camera.");
+                    .Tooltip("Add track or station", "Append an industry track, passenger station, or repair track without moving the camera.");
                 row.Spacer(4f);
                 row.AddButtonCompact("+ Refuel", () => PresentAddRefuelStopModal(selectedLocomotive))
                     .Tooltip("Add refuel stop", "Append a nearby water, coal, or diesel loader without moving the camera.");
+                if (WaybillDeliveryService.HasActiveWaybills(selectedLocomotive))
+                {
+                    row.Spacer(4f);
+                    row.AddButtonCompact("+ Deliver", () => PresentDeliverWaybillsModal(selectedLocomotive))
+                        .Tooltip("Deliver waybills", "Queue one-click delivery stops for cars with active waybills in this train.");
+                }
                 if (TurntableService.GetSites().Count > 0)
                 {
                     row.Spacer(4f);
@@ -652,6 +675,12 @@ namespace WaypointQueue.UI
                     BuildErrorSection(waypoint, builder, isRouteWindow);
                 }
 
+                ForecastResult forecastResult = null;
+                if (!isRouteWindow && _currentForecast != null)
+                {
+                    _currentForecast.Results.TryGetValue(waypoint.Id, out forecastResult);
+                }
+
                 bool expanded = IsWaypointExpanded(waypoint, index, isRouteWindow);
                 if (!expanded)
                 {
@@ -660,13 +689,30 @@ namespace WaypointQueue.UI
                     {
                         builder.AddLabel($"<size=85%><color=#b0b0b0>{summaryLine}</color></size>");
                     }
+                    if (forecastResult != null)
+                    {
+                        builder.Spacer(2f);
+                        ConsistStripWidget.AddToBuilder(builder, forecastResult);
+                    }
                     return;
+                }
+
+                if (forecastResult != null)
+                {
+                    builder.Spacer(3f);
+                    ConsistStripWidget.AddToBuilder(builder, forecastResult);
+                    builder.Spacer(3f);
                 }
 
                 if (index == 0 && !isRouteWindow)
                 {
                     BuildStatusLabelField(waypoint.StatusLabel, builder);
                     BuildRouteSummarySection(waypoint, builder);
+                }
+
+                if (waypoint.IsStationOrder)
+                {
+                    BuildStationOrderSection(waypoint, builder, onWaypointChange);
                 }
 
                 if (waypoint.IsTurntableOrder)
@@ -2511,6 +2557,12 @@ namespace WaypointQueue.UI
                         int have = SmartSwitchingService.CountFreightAndPassengerCars(waypoint.Locomotive);
                         label = $"train has {have} / {Math.Max(1, waypoint.WaitMinCarCount)} cars";
                     }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CoachesFull)
+                    {
+                        var (riders, seats) = PassengerService.GetSeats(waypoint.Locomotive);
+                        string byStr = !string.IsNullOrEmpty(waypoint.WaitCoachesOrLeaveAtTime) ? $" (or {waypoint.WaitCoachesOrLeaveAtTime})" : "";
+                        label = $"coaches full ({riders}/{seats} seats){byStr}";
+                    }
                     else if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
                     {
                         string status = waypoint.StatusLabel ?? "";
@@ -2563,6 +2615,7 @@ namespace WaypointQueue.UI
                     ("Until MoW work done", ManagedWaypoint.WaitType.MowWorkDone),
                     ("Until brake pipe charged", ManagedWaypoint.WaitType.BrakePipeCharged),
                     ("Until train has N cars", ManagedWaypoint.WaitType.MinCarCount),
+                    ("Until coaches are full", ManagedWaypoint.WaitType.CoachesFull),
                     ("Until train passes (meet / overtake)", ManagedWaypoint.WaitType.TrainPass),
                 ];
                 if (ConductorBridge.IsConductorLoaded)
@@ -2652,6 +2705,36 @@ namespace WaypointQueue.UI
                     }).Disable(waypoint.WaitMinCarCount >= 60).Width(24f);
                 }));
                 AddLabelOnlyTooltip(minCarsField, "Wait until train has N cars", "Holds the train here while other locomotives add cars until at least this many freight/passenger cars are coupled.");
+            }
+
+            if (waypoint.WaitMode == ManagedWaypoint.WaitType.CoachesFull)
+            {
+                var (riders, seats) = PassengerService.GetSeats(waypoint.Locomotive);
+                string leaveVal = waypoint.WaitCoachesOrLeaveAtTime ?? "";
+                var coachesField = builder.AddField("Or leave at (HH:MM)", builder.HStack(row =>
+                {
+                    row.AddInputField(leaveVal, v =>
+                    {
+                        string trimmed = (v ?? "").Trim();
+                        if (string.IsNullOrEmpty(trimmed) || TimetableReader.TryParseTime(trimmed, out _))
+                        {
+                            waypoint.WaitCoachesOrLeaveAtTime = trimmed;
+                            onWaypointChange(waypoint);
+                        }
+                        else
+                        {
+                            Toast.Present("Leave time must be HH:MM (24-hour), e.g. 08:30.");
+                        }
+                    }, "Optional, e.g. 08:30", 5).Width(130f);
+                    row.Spacer(6f);
+                    row.AddButtonCompact("Clear", () =>
+                    {
+                        waypoint.WaitCoachesOrLeaveAtTime = "";
+                        onWaypointChange(waypoint);
+                    });
+                }));
+                AddLabelOnlyTooltip(coachesField, "Wait until coaches are full", "Waits until all coach seats fill, nobody boards for 1 game hour, or the optional leave-by clock time is reached.");
+                builder.AddLabel($"<size=82%><color=#9a9a9a>Currently {riders}/{seats} seats filled. Also departs if nobody boards for 1 game hour.</color></size>");
             }
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
@@ -3524,10 +3607,201 @@ namespace WaypointQueue.UI
             }, false, 480);
         }
 
+        private void BuildStationOrderSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            PassengerStop stop = PassengerService.FindStop(waypoint.StationId);
+            string stationName = stop?.DisplayName ?? PassengerService.GetStationName(waypoint.StationId);
+            builder.AddField("Station", builder.AddLabel(stationName));
+
+            if (stop == null) return;
+            var trackOptions = PassengerService.GetTrackOptions(stop);
+            if (trackOptions.Count <= 1) return;
+
+            List<string> labels = ["Shortest route"];
+            List<string> spanIds = [""];
+            foreach (var opt in trackOptions)
+            {
+                labels.Add(opt.Label);
+                spanIds.Add(opt.SpanId);
+            }
+            int currentIdx = Math.Max(0, spanIds.IndexOf(waypoint.StationTrackSpanId ?? ""));
+            var trackField = builder.AddField("Platform track", builder.AddDropdown(labels, currentIdx, idx =>
+            {
+                waypoint.StationTrackSpanId = spanIds[idx];
+                Location loc = PassengerService.GetFallbackStopLocation(stop, waypoint.StationTrackSpanId);
+                if (loc.IsValid) waypoint.OverwriteLocation(loc);
+                onWaypointChange(waypoint);
+            }));
+            AddLabelOnlyTooltip(trackField, "Platform track", "Choose whether to enter the shortest track, main track, or siding at this station. Automatically falls back to the shortest route if blocked.");
+        }
+
+        private void PresentDeliverWaybillsModal(BaseLocomotive loco)
+        {
+            List<WaybillDeliveryOption> options = WaybillDeliveryService.GetDeliveryOptions(loco);
+            if (options.Count == 0)
+            {
+                Toast.Present($"{loco.Ident} has no cars with active waybills.");
+                return;
+            }
+
+            List<string> labels = options.Select(o => o.DisplayLabel).ToList();
+            int selectedIdx = 0;
+            bool uncoupleCars = true;
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel($"Deliver waybills — {loco.Ident}", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(8f);
+
+                builder.AddField("Destination", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                builder.AddField("Uncouple cars", builder.AddToggle(() => uncoupleCars, val => uncoupleCars = val));
+                builder.AddLabel("<size=82%><color=#9a9a9a>Automatically sets destination-track uncoupling and smart dead-end entrance where needed. Sorted nearest first.</color></size>");
+                builder.Spacer(12f);
+
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    if (options.Count > 1)
+                    {
+                        btns.AddButtonMedium($"Add All ({options.Count})", () =>
+                        {
+                            foreach (WaybillDeliveryOption opt in options)
+                            {
+                                WaypointQueueController.Shared.AddWaybillDeliveryWaypoint(loco, opt, uncoupleCars);
+                            }
+                            Toast.Present($"Queued {options.Count} delivery stops for {loco.Ident}.");
+                            dismiss();
+                        });
+                    }
+                    btns.AddButtonMedium("Add Delivery", () =>
+                    {
+                        if (selectedIdx < 0 || selectedIdx >= options.Count) return;
+                        WaypointQueueController.Shared.AddWaybillDeliveryWaypoint(loco, options[selectedIdx], uncoupleCars);
+                        dismiss();
+                    });
+                });
+            }, false, 520);
+        }
+
+        private void PresentAddStationModal(BaseLocomotive loco)
+        {
+            List<PassengerStop> stations = PassengerService.GetAvailableStations(loco);
+            if (stations.Count == 0)
+            {
+                Toast.Present("No enabled passenger stations available.");
+                return;
+            }
+
+            Vector3 locoPos = loco.LocationF.GetPosition();
+            var entries = stations.Select(s =>
+            {
+                float dist = Vector3.Distance(locoPos, PassengerService.GetStopCenter(s));
+                return (Stop: s, Display: $"{s.DisplayName} ({RouteAdvisorService.FormatDistance(dist)})");
+            }).ToList();
+
+            string filter = "";
+            var filtered = entries;
+            int stationIdx = 0;
+            int trackIdx = 0;
+            bool waitCoachesFull = false;
+            string leaveAtTime = "";
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel($"Add passenger station — {loco.Ident}", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(6f);
+
+                UIPanelBuilder? detailsPanel = null;
+                builder.AddField("Filter", builder.AddInputField(filter, v =>
+                {
+                    filter = v ?? "";
+                    filtered = string.IsNullOrWhiteSpace(filter)
+                        ? entries
+                        : entries.Where(e => e.Stop.DisplayName.IndexOf(filter.Trim(), StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                    stationIdx = 0;
+                    trackIdx = 0;
+                    if (detailsPanel.HasValue) detailsPanel.Value.Rebuild();
+                }, "Type station name"));
+
+                builder.VStack(panel =>
+                {
+                    detailsPanel = panel;
+                    if (filtered.Count == 0)
+                    {
+                        panel.AddLabel("No matching stations.");
+                        return;
+                    }
+
+                    if (stationIdx >= filtered.Count) stationIdx = 0;
+                    var chosenStop = filtered[stationIdx].Stop;
+                    panel.AddField("Station", panel.AddDropdown(filtered.Select(e => e.Display).ToList(), stationIdx, i =>
+                    {
+                        stationIdx = i;
+                        trackIdx = 0;
+                        panel.Rebuild();
+                    }));
+
+                    var trackOptions = PassengerService.GetTrackOptions(chosenStop);
+                    if (trackOptions.Count > 1)
+                    {
+                        List<string> tLabels = ["Shortest route"];
+                        tLabels.AddRange(trackOptions.Select(o => o.Label));
+                        if (trackIdx >= tLabels.Count) trackIdx = 0;
+                        panel.AddField("Platform track", panel.AddDropdown(tLabels, trackIdx, i => trackIdx = i));
+                    }
+
+                    panel.AddField("Wait until full", panel.AddToggle(() => waitCoachesFull, val =>
+                    {
+                        waitCoachesFull = val;
+                        panel.Rebuild();
+                    }));
+
+                    if (waitCoachesFull)
+                    {
+                        panel.AddField("Or leave at (HH:MM)", panel.AddInputField(leaveAtTime, v => leaveAtTime = v ?? "", "Optional, e.g. 08:30", 5));
+                    }
+                });
+
+                builder.AddLabel("<size=82%><color=#9a9a9a>Automatically pulls coaches onto the platform and ticks upcoming stations on coaches when not on a timetable.</color></size>");
+                builder.Spacer(12f);
+
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Add Station", () =>
+                    {
+                        if (filtered.Count == 0 || stationIdx < 0 || stationIdx >= filtered.Count) return;
+                        string trimmedLeave = (leaveAtTime ?? "").Trim();
+                        if (waitCoachesFull && !string.IsNullOrEmpty(trimmedLeave) && !TimetableReader.TryParseTime(trimmedLeave, out _))
+                        {
+                            Toast.Present("Leave time must be HH:MM (24-hour), e.g. 08:30.");
+                            return;
+                        }
+                        PassengerStop chosenStop = filtered[stationIdx].Stop;
+                        var trackOptions = PassengerService.GetTrackOptions(chosenStop);
+                        string chosenSpanId = (trackIdx > 0 && trackIdx - 1 < trackOptions.Count)
+                            ? trackOptions[trackIdx - 1].SpanId
+                            : "";
+                        WaypointQueueController.Shared.AddStationWaypoint(loco, chosenStop, chosenSpanId, waitCoachesFull, trimmedLeave);
+                        dismiss();
+                    });
+                });
+            }, false, 500);
+        }
+
         private void PresentAddIndustryTrackModal(BaseLocomotive loco)
         {
             Vector3 locoPos = loco.LocationF.GetPosition();
-            var allTracks = OpsController.Shared.AllIndustryComponents
+
+            var industryItems = OpsController.Shared.AllIndustryComponents
                 .Where(c => c != null && !c.Identifier.EndsWith(".formula", StringComparison.OrdinalIgnoreCase) && c.TrackSpans != null && c.TrackSpans.Any(s => s != null && s.IsValid && s.lower.HasValue))
                 .Select(c =>
                 {
@@ -3540,46 +3814,96 @@ namespace WaypointQueue.UI
                         ? name
                         : $"{area} — {name}";
                     string display = $"{baseLabel} ({RouteAdvisorService.FormatDistance(dist)})";
-                    return (Component: c, Location: midLoc, Distance: dist, Display: display, SearchText: $"{area} {name}");
-                })
-                .OrderBy(t => t.Distance)
-                .ToList();
+                    return (IsStation: false, Station: (PassengerStop)null, Component: c, Location: midLoc, Distance: dist, Display: display, SearchText: $"{area} {name}");
+                });
+
+            var stationItems = PassengerService.GetAvailableStations(loco)
+                .Select(s =>
+                {
+                    Vector3 center = PassengerService.GetStopCenter(s);
+                    float dist = Vector3.Distance(locoPos, center);
+                    Location loc = PassengerService.GetFallbackStopLocation(s);
+                    string display = $"[Station] {s.DisplayName} ({RouteAdvisorService.FormatDistance(dist)})";
+                    return (IsStation: true, Station: s, Component: (IndustryComponent)null, Location: loc, Distance: dist, Display: display, SearchText: $"station {s.DisplayName}");
+                });
+
+            var allTracks = stationItems.Concat(industryItems).OrderBy(t => t.Distance).ToList();
 
             string filter = "";
+            int typeFilter = 0; // 0 = All, 1 = Stations, 2 = Industries
             int selectedIdx = 0;
+            int stationTrackIdx = 0;
+            bool waitCoachesFull = false;
             var filtered = allTracks;
+
+            void ApplyFilter()
+            {
+                IEnumerable<(bool IsStation, PassengerStop Station, IndustryComponent Component, Track.Location Location, float Distance, string Display, string SearchText)> seq = allTracks;
+                if (typeFilter == 1) seq = seq.Where(t => t.IsStation);
+                else if (typeFilter == 2) seq = seq.Where(t => !t.IsStation);
+                if (!string.IsNullOrWhiteSpace(filter))
+                {
+                    string q = filter.Trim();
+                    seq = seq.Where(t => t.SearchText.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
+                }
+                filtered = seq.ToList();
+                selectedIdx = 0;
+                stationTrackIdx = 0;
+            }
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
-                builder.AddLabel($"Add track waypoint — {loco.Ident}", t =>
+                builder.AddLabel($"Add track or station — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
                     t.horizontalAlignment = HorizontalAlignmentOptions.Center;
                 });
 
                 UIPanelBuilder? listPanel = null;
+                builder.AddField("Type", builder.AddDropdown(["All", "Passenger stations", "Industry & repair tracks"], typeFilter, idx =>
+                {
+                    typeFilter = idx;
+                    ApplyFilter();
+                    if (listPanel.HasValue) listPanel.Value.Rebuild();
+                }));
+
                 builder.AddField("Filter", builder.AddInputField(filter, v =>
                 {
                     filter = v ?? "";
-                    filtered = string.IsNullOrWhiteSpace(filter)
-                        ? allTracks
-                        : allTracks.Where(t => t.SearchText.IndexOf(filter.Trim(), StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-                    selectedIdx = 0;
+                    ApplyFilter();
                     if (listPanel.HasValue) listPanel.Value.Rebuild();
-                }, "Type town, industry, or repair track"));
+                }, "Type town, station, industry, or repair track"));
 
                 builder.VStack(panel =>
                 {
                     listPanel = panel;
                     if (filtered.Count == 0)
                     {
-                        panel.AddLabel("No matching tracks.");
+                        panel.AddLabel("No matching tracks or stations.");
+                        return;
                     }
-                    else
+
+                    var labels = filtered.Select(t => t.Display).ToList();
+                    if (selectedIdx >= labels.Count) selectedIdx = 0;
+                    panel.AddField("Destination", panel.AddDropdown(labels, selectedIdx, i =>
                     {
-                        var labels = filtered.Select(t => t.Display).ToList();
-                        if (selectedIdx >= labels.Count) selectedIdx = 0;
-                        panel.AddField("Track", panel.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                        selectedIdx = i;
+                        stationTrackIdx = 0;
+                        panel.Rebuild();
+                    }));
+
+                    var chosen = filtered[selectedIdx];
+                    if (chosen.IsStation && chosen.Station != null)
+                    {
+                        var trackOpts = PassengerService.GetTrackOptions(chosen.Station);
+                        if (trackOpts.Count > 1)
+                        {
+                            List<string> tLabels = ["Shortest route"];
+                            tLabels.AddRange(trackOpts.Select(o => o.Label));
+                            if (stationTrackIdx >= tLabels.Count) stationTrackIdx = 0;
+                            panel.AddField("Platform track", panel.AddDropdown(tLabels, stationTrackIdx, i => stationTrackIdx = i));
+                        }
+                        panel.AddField("Wait until full", panel.AddToggle(() => waitCoachesFull, val => waitCoachesFull = val));
                     }
                 });
 
@@ -3592,11 +3916,22 @@ namespace WaypointQueue.UI
                         if (filtered.Count == 0 || selectedIdx < 0 || selectedIdx >= filtered.Count)
                             return;
                         var chosen = filtered[selectedIdx];
-                        WaypointQueueController.Shared.AddLocationWaypoint(loco, chosen.Location, chosen.Component.DisplayName);
+                        if (chosen.IsStation && chosen.Station != null)
+                        {
+                            var trackOpts = PassengerService.GetTrackOptions(chosen.Station);
+                            string spanId = (stationTrackIdx > 0 && stationTrackIdx - 1 < trackOpts.Count)
+                                ? trackOpts[stationTrackIdx - 1].SpanId
+                                : "";
+                            WaypointQueueController.Shared.AddStationWaypoint(loco, chosen.Station, spanId, waitCoachesFull, "");
+                        }
+                        else
+                        {
+                            WaypointQueueController.Shared.AddLocationWaypoint(loco, chosen.Location, chosen.Component.DisplayName);
+                        }
                         dismiss();
                     });
                 });
-            }, false, 500);
+            }, false, 520);
         }
     }
 }

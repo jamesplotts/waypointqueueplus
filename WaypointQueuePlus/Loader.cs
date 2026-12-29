@@ -175,6 +175,9 @@ namespace WaypointQueue
             ModLocator.Settings.Save();
             ModLocator.Settings?.Input?.Dispose();
             WaypointWindow.ClearStaticCaches();
+            ConsistSilhouettes.Reset();
+            ConsistForecastService.InvalidateCache();
+            PassengerService.ResetCache();
 
             Services.SwitchClaimRegistry.Clear();
             Patches.PatchWaypointQueueHudButton.Cleanup();
@@ -194,6 +197,8 @@ namespace WaypointQueue
         {
             MapHasLoaded = true;
             Services.SwitchClaimRegistry.Clear();
+            ConsistForecastService.InvalidateCache();
+            PassengerService.ResetCache();
 
             InitWindows();
         }

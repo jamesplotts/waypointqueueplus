@@ -25,7 +25,9 @@ SOFTWARE.
 Portions of Waypoint Queue Plus (freight/MoW load progress tracking, repair
 track progress tracking, Smart ABS signal passing, dead-end smart entrance,
 bypass-checked run-around, back-off-to-recouple recovery, turntable automation,
-and locomotive context-menu / Engine Roster entry-point patterns) are adapted
+consist forecast & silhouette strip, future-length waypoint picker, passenger
+station/platform routing & boarding wait, waybill delivery workflow, and
+locomotive context-menu / Engine Roster entry-point patterns) are adapted
 from QbanRambo's Train Orders (https://github.com/paladin2005/qbanrambo-railroader-mods):
 
 MIT License
