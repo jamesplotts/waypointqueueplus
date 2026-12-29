@@ -20,6 +20,13 @@ namespace WaypointQueue
         public bool PauseAfterCurrent { get; set; }
         public bool ResumeConductorWhenDone { get; set; }
         public bool? YieldToConductor { get; set; }
+        public bool RepeatQueue { get; set; }
+        public int RepeatMaxLaps { get; set; }
+        public int RepeatLapsCompleted { get; set; }
+        public string RepeatUntilTimeString { get; set; } = string.Empty;
+        public string RepeatLapAnchorWaypointId { get; set; } = string.Empty;
+        public string ChainRouteId { get; set; } = string.Empty;
+        public bool? SmartSignals { get; set; }
 
         [JsonIgnore]
         public BaseLocomotive Locomotive
@@ -65,6 +72,13 @@ namespace WaypointQueue
                 PauseAfterCurrent == other.PauseAfterCurrent &&
                 ResumeConductorWhenDone == other.ResumeConductorWhenDone &&
                 YieldToConductor == other.YieldToConductor &&
+                RepeatQueue == other.RepeatQueue &&
+                RepeatMaxLaps == other.RepeatMaxLaps &&
+                RepeatLapsCompleted == other.RepeatLapsCompleted &&
+                (RepeatUntilTimeString ?? "") == (other.RepeatUntilTimeString ?? "") &&
+                (RepeatLapAnchorWaypointId ?? "") == (other.RepeatLapAnchorWaypointId ?? "") &&
+                (ChainRouteId ?? "") == (other.ChainRouteId ?? "") &&
+                SmartSignals == other.SmartSignals &&
                 Waypoints.SequenceEqual(other.Waypoints);
         }
 
@@ -94,6 +108,35 @@ namespace WaypointQueue
                 dictionary[ValueKeys.YieldToConductor] = Value.Bool(YieldToConductor.Value);
             }
 
+            if (RepeatQueue)
+            {
+                dictionary[ValueKeys.RepeatQueue] = Value.Bool(true);
+            }
+            if (RepeatMaxLaps > 0)
+            {
+                dictionary[ValueKeys.RepeatMaxLaps] = Value.Int(RepeatMaxLaps);
+            }
+            if (RepeatLapsCompleted > 0)
+            {
+                dictionary[ValueKeys.RepeatLapsCompleted] = Value.Int(RepeatLapsCompleted);
+            }
+            if (!string.IsNullOrEmpty(RepeatUntilTimeString))
+            {
+                dictionary[ValueKeys.RepeatUntilTimeString] = Value.String(RepeatUntilTimeString);
+            }
+            if (!string.IsNullOrEmpty(RepeatLapAnchorWaypointId))
+            {
+                dictionary[ValueKeys.RepeatLapAnchorWaypointId] = Value.String(RepeatLapAnchorWaypointId);
+            }
+            if (!string.IsNullOrEmpty(ChainRouteId))
+            {
+                dictionary[ValueKeys.ChainRouteId] = Value.String(ChainRouteId);
+            }
+            if (SmartSignals.HasValue)
+            {
+                dictionary[ValueKeys.SmartSignals] = Value.Bool(SmartSignals.Value);
+            }
+
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
         }
 
@@ -116,6 +159,20 @@ namespace WaypointQueue
                 state.ResumeConductorWhenDone = resumeVal.BoolValue;
             if (dict.TryGetValue(ValueKeys.YieldToConductor, out Value yieldVal) && !yieldVal.IsNull)
                 state.YieldToConductor = yieldVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.RepeatQueue, out Value repeatVal) && !repeatVal.IsNull)
+                state.RepeatQueue = repeatVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.RepeatMaxLaps, out Value maxLapsVal) && !maxLapsVal.IsNull)
+                state.RepeatMaxLaps = maxLapsVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.RepeatLapsCompleted, out Value lapsDoneVal) && !lapsDoneVal.IsNull)
+                state.RepeatLapsCompleted = lapsDoneVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.RepeatUntilTimeString, out Value untilStrVal) && !untilStrVal.IsNull)
+                state.RepeatUntilTimeString = untilStrVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.RepeatLapAnchorWaypointId, out Value anchorVal) && !anchorVal.IsNull)
+                state.RepeatLapAnchorWaypointId = anchorVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.ChainRouteId, out Value chainVal) && !chainVal.IsNull)
+                state.ChainRouteId = chainVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.SmartSignals, out Value smartSigVal) && !smartSigVal.IsNull)
+                state.SmartSignals = smartSigVal.BoolValue;
 
             return state;
         }
@@ -129,6 +186,13 @@ namespace WaypointQueue
             internal static readonly string PauseAfterCurrent = "wqp_pause_after_current";
             internal static readonly string ResumeConductorWhenDone = "wqp_resume_conductor_when_done";
             internal static readonly string YieldToConductor = "wqp_yield_to_conductor";
+            internal static readonly string RepeatQueue = "wqp_repeat_queue";
+            internal static readonly string RepeatMaxLaps = "wqp_repeat_max_laps";
+            internal static readonly string RepeatLapsCompleted = "wqp_repeat_laps_completed";
+            internal static readonly string RepeatUntilTimeString = "wqp_repeat_until_time";
+            internal static readonly string RepeatLapAnchorWaypointId = "wqp_repeat_lap_anchor";
+            internal static readonly string ChainRouteId = "wqp_chain_route_id";
+            internal static readonly string SmartSignals = "wqp_smart_signals";
         }
     }
 }

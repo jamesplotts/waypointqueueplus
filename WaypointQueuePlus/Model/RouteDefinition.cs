@@ -15,6 +15,13 @@ namespace WaypointQueue
         public DateTime CreatedAt { get; set; } = DateTime.Now;
         public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
+        // Optional WQP route-level loop/chain/signal settings
+        public bool RepeatQueue { get; set; }
+        public int RepeatMaxLaps { get; set; }
+        public string RepeatUntilTimeString { get; set; } = string.Empty;
+        public string ChainRouteId { get; set; } = string.Empty;
+        public bool? SmartSignals { get; set; }
+
         public Value ToPropertyValue()
         {
             var dictionary = new Dictionary<string, Value>
@@ -26,6 +33,17 @@ namespace WaypointQueue
                 [ValueKeys.CreatedAt] = Value.String(CreatedAt.ToString("O")),
                 [ValueKeys.UpdatedAt] = Value.String(UpdatedAt.ToString("O")),
             };
+
+            if (RepeatQueue)
+                dictionary[ValueKeys.RepeatQueue] = Value.Bool(true);
+            if (RepeatMaxLaps > 0)
+                dictionary[ValueKeys.RepeatMaxLaps] = Value.Int(RepeatMaxLaps);
+            if (!string.IsNullOrEmpty(RepeatUntilTimeString))
+                dictionary[ValueKeys.RepeatUntilTimeString] = Value.String(RepeatUntilTimeString);
+            if (!string.IsNullOrEmpty(ChainRouteId))
+                dictionary[ValueKeys.ChainRouteId] = Value.String(ChainRouteId);
+            if (SmartSignals.HasValue)
+                dictionary[ValueKeys.SmartSignals] = Value.Bool(SmartSignals.Value);
 
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
         }
@@ -45,6 +63,17 @@ namespace WaypointQueue
             route.CreatedAt = DateTime.Parse(dict[ValueKeys.CreatedAt].StringValue, null, System.Globalization.DateTimeStyles.RoundtripKind);
             route.UpdatedAt = DateTime.Parse(dict[ValueKeys.UpdatedAt].StringValue, null, System.Globalization.DateTimeStyles.RoundtripKind);
 
+            if (dict.TryGetValue(ValueKeys.RepeatQueue, out Value repeatVal) && !repeatVal.IsNull)
+                route.RepeatQueue = repeatVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.RepeatMaxLaps, out Value maxLapsVal) && !maxLapsVal.IsNull)
+                route.RepeatMaxLaps = maxLapsVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.RepeatUntilTimeString, out Value untilVal) && !untilVal.IsNull)
+                route.RepeatUntilTimeString = untilVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.ChainRouteId, out Value chainVal) && !chainVal.IsNull)
+                route.ChainRouteId = chainVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.SmartSignals, out Value smartSigVal) && !smartSigVal.IsNull)
+                route.SmartSignals = smartSigVal.BoolValue;
+
             return route;
         }
 
@@ -56,6 +85,11 @@ namespace WaypointQueue
             internal static readonly string Section = "section";
             internal static readonly string CreatedAt = "created_at";
             internal static readonly string UpdatedAt = "updated_at";
+            internal static readonly string RepeatQueue = "wqp_repeat_queue";
+            internal static readonly string RepeatMaxLaps = "wqp_repeat_max_laps";
+            internal static readonly string RepeatUntilTimeString = "wqp_repeat_until_time";
+            internal static readonly string ChainRouteId = "wqp_chain_route_id";
+            internal static readonly string SmartSignals = "wqp_smart_signals";
         }
     }
 }

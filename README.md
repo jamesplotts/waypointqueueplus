@@ -22,6 +22,8 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 - **Smart detour auto-reroute:** When Auto Engineer locks in a multi-reversal detour around a moving train that was temporarily blocking the main, WQP automatically reroutes once the direct track clears (only when a strictly cleaner path opens).
 - **Uncouple by load status:** Cut or pickup/dropoff **Loaded cars**, **Empty cars**, or **Completed waybills**.
 - **Wait until brake pipe charged:** Hold after coupling until the consist's brake pipe reaches your target pressure (default 65 psi, configurable 45–85 psi) with live PSI status.
+- **MoW & work-train automation:** Wait until **loaded / unloaded** (with automatic MoW no-waybill completion), wait until **repaired** on a repair track, wait until **MoW work done** (with optional continue-on-out-of-materials for reload loops), and per-waypoint **MoW work cars** Enable/Disable + Maintain-to-Class control.
+- **Repeat queues, route chaining & Smart ABS signals:** Toggle **Repeat queue** (with optional max laps, stop clock time `HH:MM`, and **Then run route** chaining), **Until morning / tomorrow** waits, **Only refuel below X%** thresholds, **Max** track-limit speed preset, and opt-in **Smart ABS signals** to pass red ABS interlocking signals safely when clear.
 
 ### Two-Way Cooperation with Conductor
 - **Aware Waypoints window:** Selecting a Conductor-driven engine shows its live Conductor status with **Open Conductor** and **Pause & Queue Orders** (which pauses Conductor, lets you queue custom switching/detour steps, and automatically resumes Conductor when the queue finishes).
@@ -45,9 +47,23 @@ An expanded fork of PrinceOfPluto's MIT-licensed [Waypoint Queue](https://github
 
 ## Credits & License
 
-Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **PrinceOfPluto** (MIT License). Waypoint Queue Plus additions by **jamesplotts** (MIT License). Uses Harmony by Andreas Pardeike (MIT License). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **PrinceOfPluto** (MIT License). Waypoint Queue Plus additions by **jamesplotts** (MIT License). Load/repair progress and Smart ABS signal passing adapted from [Train Orders](https://github.com/paladin2005/qbanrambo-railroader-mods) by **QbanRambo** (MIT License). Uses Harmony by Andreas Pardeike (MIT License). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ## Changelog
+
+### 0.4.0 (2026-12-28)
+- **MoW & Work-Train Automation:**
+  - Added **Wait until loaded (freight / MoW)** and **Wait until unloaded (freight / MoW)** with live fill progress, 2-hour stall detection, and automatic 30-game-minute completion for MoW supply cars (or any car that does not receive a new waybill when finished).
+  - Added **Wait until MoW work done**: waits while stopped MoW work cars clear/build/maintain track in their 250 m range, shows live work-car status on the card, advances automatically when `"No work in range"` is reported, and supports an optional **Continue if out of materials** toggle for automatic reload loops.
+  - Added per-waypoint **MoW work cars** control (**Enable** / **Disable** coupled MoW work cars on arrival, plus optional **Maintain to Class 1–5**).
+  - Added **Wait until repaired** on repair tracks with live repaired-car count and stall detection.
+- **Queue Repeating, Route Chaining & Scheduling:**
+  - Added **Repeat queue** toggle and **Loop & chain options…** in the Waypoints `⋯` menu (supports unlimited looping, **Max laps**, **Stop after HH:MM**, and **Then run route** chaining to automatically load and start another saved route when done, with anti-spin protection; saved routes also preserve loop/chain/signal settings).
+  - Added **Until morning (company interchange hour)** and **Until tomorrow (00:00)** wait modes for daily schedules.
+  - Added **Only refuel when** threshold (`Always`, `Below 75%`, `Below 50%`, `Below 25%`) so repeating queues only refuel when needed, and a **Max (track limit)** preset on **Change max speed**.
+  - Updated **Skip wait** and completed waits/refuels to preserve configured waypoint settings across laps.
+- **Smart ABS Signals:**
+  - Added opt-in **Smart ABS signals** (per-locomotive toggle in the `⋯` menu + default setting in Mod Settings): when stopped 10 s at a red ABS interlocking signal, verifies that the interlocking, blocks ahead, and surrounding tracks are clear of other active/moving trains (with deterministic tie-breaking) and issues `PassSignal` at restricted speed. Does nothing in CTC mode.
 
 ### 0.3.2 (2026-12-28)
 - Fixed Auto Engineer getting permanently stuck on *"Charging brake line"* when cars have 1–2 PSI of residual brake cylinder pressure trapped in the triple-valve Lap deadband at full brake-line pressure (which applies 0% braking force in `CarAirSystem` but prevented `AutoEngineer.StartMovement()` from ever releasing the independent brake).

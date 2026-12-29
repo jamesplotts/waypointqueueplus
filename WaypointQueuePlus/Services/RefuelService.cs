@@ -407,10 +407,45 @@ namespace WaypointQueue.Services
             return false;
         }
 
+        public bool NeedsRefuel(ManagedWaypoint waypoint)
+        {
+            if (waypoint == null || waypoint.Locomotive == null)
+                return false;
+
+            if (waypoint.RefuelBelowPercent >= 100)
+                return true;
+
+            float threshold = Mathf.Clamp(waypoint.RefuelBelowPercent, 1, 99) / 100f;
+            List<BaseLocomotive> locos = waypoint.EnableMultipleRefueling
+                ? GetCoupledLocosForRefuel(waypoint.Locomotive, waypoint.RefuelLoadId, waypoint.Location)
+                : [waypoint.Locomotive];
+
+            if (locos.Count == 0)
+                locos = [waypoint.Locomotive];
+
+            foreach (BaseLocomotive loco in locos)
+            {
+                Car fuelCar = GetFuelCar(loco);
+                if (fuelCar == null)
+                    continue;
+                CarLoadInfo? info = fuelCar.GetLoadInfo(waypoint.RefuelLoadId, out int slotIndex);
+                if (!info.HasValue || slotIndex < 0 || slotIndex >= fuelCar.Definition.LoadSlots.Count)
+                    continue;
+                float capacity = fuelCar.Definition.LoadSlots[slotIndex].MaximumCapacity;
+                if (capacity <= 0f)
+                    continue;
+                float level = Mathf.Clamp01(info.Value.Quantity / capacity);
+                if (level < threshold)
+                    return true;
+            }
+
+            return false;
+        }
+
         public void CleanupAfterRefuel(ManagedWaypoint wp, AutoEngineerOrdersHelper ordersHelper)
         {
             ModLocator.Loader.Log($"Done refueling {wp.Locomotive.Ident}");
-            wp.WillRefuel = false;
+            wp.HasCompletedRefueling = true;
             wp.CurrentlyRefueling = false;
             SetCarLoaderSequencerWantsLoading(wp, false);
             WaypointQueueController.Shared.UpdateWaypoint(wp);

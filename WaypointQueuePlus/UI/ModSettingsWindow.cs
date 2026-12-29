@@ -248,6 +248,18 @@ namespace WaypointQueue.UI
                 row.AddLabel("Yield to oncoming Conductor passenger trains in passing sidings by default");
             });
 
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.SmartSignalsByDefault, (bool val) =>
+                {
+                    Settings.SmartSignalsByDefault = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Smart ABS signals by default: pass red ABS interlocking signals when clear (never in CTC)");
+            });
+
             builder.Spacer(12f);
             builder.AddLabel("Default target brake pipe pressure (psi) for \"Wait until brake pipe charged\"");
             builder.AddSliderQuantized(

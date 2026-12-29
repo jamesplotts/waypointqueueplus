@@ -35,6 +35,7 @@ namespace WaypointQueue
         private RouteAdvisorService _routeAdvisorService;
         private ConductorMeetService _conductorMeetService;
         private QueueHistoryService _historyService;
+        private SmartSignalService _smartSignalService;
 
         private static WaypointQueueController _shared;
 
@@ -56,6 +57,7 @@ namespace WaypointQueue
         private readonly HashSet<string> _pendingRouteOccupancyCheck = [];
         private readonly HashSet<string> _rerouteRetriedForOccupancy = [];
         private readonly Dictionary<string, float> _suppressRouteMessagesUntilByLocoId = [];
+        private readonly Dictionary<string, float> _lapStartTimeByLocoId = [];
 
         private void Awake()
         {
@@ -66,6 +68,7 @@ namespace WaypointQueue
             _routeAdvisorService = ModLocator.ServiceProvider.GetService<RouteAdvisorService>();
             _conductorMeetService = ModLocator.ServiceProvider.GetService<ConductorMeetService>();
             _historyService = ModLocator.ServiceProvider.GetService<QueueHistoryService>();
+            _smartSignalService = ModLocator.ServiceProvider.GetService<SmartSignalService>();
         }
 
         protected void OnEnable()
@@ -89,9 +92,12 @@ namespace WaypointQueue
             _routeAdvisorService?.ClearAll();
             _conductorMeetService?.ClearAll();
             _historyService?.ClearAll();
+            _smartSignalService?.ClearAll();
+            _waypointResolver?.ClearRuntimeState();
             _pendingRouteOccupancyCheck.Clear();
             _rerouteRetriedForOccupancy.Clear();
             _suppressRouteMessagesUntilByLocoId.Clear();
+            _lapStartTimeByLocoId.Clear();
             _timeSinceLastRerouteByLocoId.Clear();
             _rerouteRequestLocoIdQueue.Clear();
             WaypointWindow.ClearStaticCaches();
@@ -185,6 +191,12 @@ namespace WaypointQueue
                 // (not while another mod like Runaround or Refuel is driving an active waypoint).
                 bool wqpOwnsActiveOrder = entry.UnresolvedWaypoint != null && _autoEngineerService.HasActiveWaypoint(ordersHelper);
 
+                // Smart ABS signals: pass red ABS interlocking signals at restricted speed when clear.
+                if (wqpOwnsActiveOrder && (entry.SmartSignals ?? ModLocator.Settings.SmartSignalsByDefault))
+                {
+                    _smartSignalService?.TryPassIfClear(entry);
+                }
+
                 // Coordinated meets: freight yields to oncoming Conductor passenger train if enabled.
                 if (_conductorMeetService != null
                     && (wqpOwnsActiveOrder || _conductorMeetService.IsYielding(entry.LocomotiveId))
@@ -249,7 +261,14 @@ namespace WaypointQueue
                     {
                         handoffToConductor = resolvedWp.StartConductorOnComplete && ConductorBridge.IsConductorLoaded;
                         _historyService?.Record(entry.LocomotiveId, resolvedWp, handoffToConductor ? "Handed off to Conductor" : "Completed");
-                        RemoveWaypoint(resolvedWp);
+                        if (!handoffToConductor && entry.RepeatQueue)
+                        {
+                            HandleRepeatOnWaypointComplete(entry.LocomotiveId, resolvedWp);
+                        }
+                        else
+                        {
+                            RemoveWaypoint(resolvedWp);
+                        }
                     }
                 }
 
@@ -271,9 +290,14 @@ namespace WaypointQueue
                     continue;
                 }
 
-                // Refresh state reference after RemoveWaypoint
+                // Refresh state reference after RemoveWaypoint / HandleRepeatOnWaypointComplete
                 LocoWaypointState refreshed = ModStateManager.Shared.GetLocoWaypointState(entry.LocomotiveId);
                 waypointList = refreshed.Waypoints;
+
+                if (refreshed.IsPaused)
+                {
+                    continue;
+                }
 
                 if (refreshed.PauseAfterCurrent && waypointList.Count > 0)
                 {
@@ -294,6 +318,14 @@ namespace WaypointQueue
                 // Mark if empty
                 if (waypointList.Count == 0)
                 {
+                    if (!string.IsNullOrEmpty(refreshed.ChainRouteId))
+                    {
+                        if (TryStartChainedRoute(refreshed, ordersHelper))
+                        {
+                            continue;
+                        }
+                    }
+
                     bool resumeConductor = refreshed.ResumeConductorWhenDone && ConductorBridge.IsConductorPaused(refreshed.Locomotive);
                     if (resumeConductor)
                     {
@@ -532,7 +564,8 @@ namespace WaypointQueue
             ModLocator.Loader.LogDebug($"Adding waypoints from {route.Name} to {loco.Ident} queue");
 
             var state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
-            if (state.Waypoints.Count == 0 && state.IsPaused)
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
             {
                 state.IsPaused = false;
             }
@@ -548,6 +581,20 @@ namespace WaypointQueue
                 else
                 {
                     ModLocator.Loader.LogDebug($"Failed to add waypoint {rw.Id} from route {route.Name} to {loco.Ident} queue");
+                }
+            }
+
+            if (wasEmpty && validWaypointsAdded > 0)
+            {
+                state.RepeatQueue = route.RepeatQueue;
+                state.RepeatMaxLaps = route.RepeatMaxLaps;
+                state.RepeatLapsCompleted = 0;
+                state.RepeatUntilTimeString = route.RepeatUntilTimeString ?? "";
+                state.RepeatLapAnchorWaypointId = route.RepeatQueue ? state.Waypoints[0].Id : "";
+                state.ChainRouteId = route.ChainRouteId ?? "";
+                if (route.SmartSignals.HasValue)
+                {
+                    state.SmartSignals = route.SmartSignals;
                 }
             }
             ModLocator.Loader.LogDebug($"Saving loco queue state after adding waypoints from route id {route.Id} for loco id: {loco.id}");
@@ -624,6 +671,9 @@ namespace WaypointQueue
             {
                 state.IsPaused = false;
                 state.PauseAfterCurrent = false;
+                state.RepeatQueue = false;
+                state.RepeatLapsCompleted = 0;
+                state.RepeatLapAnchorWaypointId = "";
             }
 
             ModLocator.Loader.LogDebug($"Saving loco queue state after removing waypoint {waypoint.Id} for loco id: {waypoint.LocomotiveId}");
@@ -700,6 +750,191 @@ namespace WaypointQueue
                 _conductorMeetService?.CancelYield(locoId);
             }
             ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+        }
+
+        public void ToggleSmartSignals(string locoId)
+        {
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locoId);
+            bool current = state.SmartSignals ?? ModLocator.Settings.SmartSignalsByDefault;
+            state.SmartSignals = !current;
+            ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+        }
+
+        public void ToggleRepeatQueue(string locoId)
+        {
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locoId);
+            state.RepeatQueue = !state.RepeatQueue;
+            if (state.RepeatQueue)
+            {
+                state.RepeatLapsCompleted = 0;
+                state.RepeatLapAnchorWaypointId = state.Waypoints.FirstOrDefault()?.Id ?? "";
+                _lapStartTimeByLocoId[locoId] = Time.unscaledTime;
+            }
+            else
+            {
+                state.RepeatLapAnchorWaypointId = "";
+            }
+            ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+        }
+
+        public void SetRepeatAndChainOptions(string locoId, bool repeat, int maxLaps, string untilTime, string chainRouteId)
+        {
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locoId);
+            bool wasRepeating = state.RepeatQueue;
+            state.RepeatQueue = repeat;
+            state.RepeatMaxLaps = Math.Max(0, maxLaps);
+            state.RepeatUntilTimeString = (untilTime ?? "").Trim();
+            state.ChainRouteId = chainRouteId ?? "";
+
+            if (repeat && !wasRepeating)
+            {
+                state.RepeatLapsCompleted = 0;
+                state.RepeatLapAnchorWaypointId = state.Waypoints.FirstOrDefault()?.Id ?? "";
+                _lapStartTimeByLocoId[locoId] = Time.unscaledTime;
+            }
+            else if (repeat && string.IsNullOrEmpty(state.RepeatLapAnchorWaypointId))
+            {
+                state.RepeatLapAnchorWaypointId = state.Waypoints.FirstOrDefault()?.Id ?? "";
+            }
+            else if (!repeat)
+            {
+                state.RepeatLapAnchorWaypointId = "";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+        }
+
+        private void HandleRepeatOnWaypointComplete(string locoId, ManagedWaypoint completedWp)
+        {
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locoId);
+            int idx = state.Waypoints.FindIndex(w => w.Id == completedWp.Id);
+            if (idx < 0)
+                return;
+
+            if (state.UnresolvedWaypoint != null && state.UnresolvedWaypoint.Id == completedWp.Id)
+            {
+                state.UnresolvedWaypoint = null;
+                _conductorMeetService?.CancelYield(locoId);
+            }
+
+            if (string.IsNullOrEmpty(state.RepeatLapAnchorWaypointId))
+            {
+                state.RepeatLapAnchorWaypointId = completedWp.Id;
+                _lapStartTimeByLocoId[locoId] = Time.unscaledTime;
+            }
+            else if (!state.Waypoints.Any(w => w.Id == state.RepeatLapAnchorWaypointId))
+            {
+                state.RepeatLapAnchorWaypointId = state.Waypoints[0].Id;
+            }
+
+            ManagedWaypoint wp = state.Waypoints[idx];
+            state.Waypoints.RemoveAt(idx);
+            wp.ResetForNextLap();
+            state.Waypoints.Add(wp);
+
+            bool completedLap = state.Waypoints.Count == 1 || state.Waypoints[0].Id == state.RepeatLapAnchorWaypointId;
+            if (completedLap)
+            {
+                float now = Time.unscaledTime;
+                if (_lapStartTimeByLocoId.TryGetValue(locoId, out float lastStart) && now - lastStart < 2f)
+                {
+                    state.IsPaused = true;
+                    state.Waypoints[0].StatusLabel = "Paused (loop finished immediately)";
+                    ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+                    global::UI.Common.Toast.Present($"{state.Locomotive?.DisplayName ?? locoId}: repeat paused — loop finished immediately");
+                    ModLocator.Loader.Log($"WQP: repeat anti-spin paused {locoId}");
+                    return;
+                }
+                _lapStartTimeByLocoId[locoId] = now;
+                state.RepeatLapsCompleted++;
+
+                bool reachedMaxLaps = state.RepeatMaxLaps > 0 && state.RepeatLapsCompleted >= state.RepeatMaxLaps;
+                bool reachedUntilTime = !string.IsNullOrEmpty(state.RepeatUntilTimeString)
+                    && IsWithinRepeatStopWindow(state.RepeatUntilTimeString);
+
+                if (reachedMaxLaps || reachedUntilTime)
+                {
+                    string reason = reachedMaxLaps
+                        ? $"completed {state.RepeatLapsCompleted} lap{(state.RepeatLapsCompleted == 1 ? "" : "s")}"
+                        : $"reached {state.RepeatUntilTimeString}";
+                    ModLocator.Loader.Log($"WQP: {state.Locomotive?.Ident.ToString() ?? locoId} ending repeat loop ({reason})");
+                    global::UI.Common.Toast.Present($"{state.Locomotive?.DisplayName ?? locoId}: repeat finished ({reason})");
+                    state.RepeatQueue = false;
+                    state.RepeatLapsCompleted = 0;
+                    state.RepeatLapAnchorWaypointId = "";
+                    state.Waypoints.Clear();
+                }
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(locoId, state);
+        }
+
+        private bool TryStartChainedRoute(LocoWaypointState state, AutoEngineerOrdersHelper ordersHelper)
+        {
+            string chainId = state.ChainRouteId;
+            state.ChainRouteId = "";
+
+            RouteDefinition chainRoute = RouteRegistry.GetById(chainId);
+            if (chainRoute == null || chainRoute.Waypoints == null || chainRoute.Waypoints.Count == 0)
+            {
+                ModLocator.Loader.Log($"WQP: chained route '{chainId}' for {state.Locomotive?.Ident} is missing or empty.");
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                return false;
+            }
+
+            float now = Time.unscaledTime;
+            if (_lapStartTimeByLocoId.TryGetValue(state.LocomotiveId, out float lastStart) && now - lastStart < 2f)
+            {
+                ModLocator.Loader.Log($"WQP: chained route anti-spin stopped chain to '{chainRoute.Name}' for {state.Locomotive?.Ident}");
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                return false;
+            }
+            _lapStartTimeByLocoId[state.LocomotiveId] = now;
+
+            int added = 0;
+            foreach (var rw in chainRoute.Waypoints)
+            {
+                if (rw.TryCopyForRoute(out ManagedWaypoint copy, loco: state.Locomotive))
+                {
+                    state.Waypoints.Add(copy);
+                    added++;
+                }
+            }
+
+            if (added == 0)
+            {
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                return false;
+            }
+
+            state.RepeatQueue = chainRoute.RepeatQueue;
+            state.RepeatMaxLaps = chainRoute.RepeatMaxLaps;
+            state.RepeatLapsCompleted = 0;
+            state.RepeatUntilTimeString = chainRoute.RepeatUntilTimeString ?? "";
+            state.RepeatLapAnchorWaypointId = chainRoute.RepeatQueue ? state.Waypoints[0].Id : "";
+            state.ChainRouteId = chainRoute.ChainRouteId ?? "";
+            if (chainRoute.SmartSignals.HasValue)
+            {
+                state.SmartSignals = chainRoute.SmartSignals;
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+            ModLocator.Loader.Log($"WQP: {state.Locomotive.Ident} chained to saved route '{chainRoute.Name}' ({added} waypoints).");
+            global::UI.Common.Toast.Present($"{state.Locomotive.DisplayName}: starting route \"{chainRoute.Name}\"");
+            SendToFirstWaypoint(state, ordersHelper);
+            return true;
+        }
+
+        private static bool IsWithinRepeatStopWindow(string timeString)
+        {
+            if (!global::Model.Ops.Timetable.TimetableReader.TryParseTime(timeString, out global::Model.Ops.Timetable.TimetableTime stopTime))
+                return false;
+
+            const int MinutesPerDay = 24 * 60;
+            const int StopWindowMinutes = 6 * 60;
+            int nowMin = ((int)(TimeWeather.Now.TotalSeconds / 60)) % MinutesPerDay;
+            int elapsedSinceTarget = (nowMin - stopTime.Minutes + MinutesPerDay) % MinutesPerDay;
+            return elapsedSinceTarget < StopWindowMinutes;
         }
 
         public void SetResumeConductorWhenDone(string locoId, bool resume)
@@ -811,6 +1046,11 @@ namespace WaypointQueue
             {
                 Name = routeName.Trim(),
                 Section = section?.Trim() ?? "",
+                RepeatQueue = state.RepeatQueue,
+                RepeatMaxLaps = state.RepeatMaxLaps,
+                RepeatUntilTimeString = state.RepeatUntilTimeString ?? "",
+                ChainRouteId = state.ChainRouteId ?? "",
+                SmartSignals = state.SmartSignals,
             };
             foreach (var wp in state.Waypoints)
             {

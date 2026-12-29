@@ -35,6 +35,29 @@ namespace WaypointQueue
         // Tracks whether the target Conductor train has come close enough before clearing for WaitType.ConductorTrainPass
         private readonly Dictionary<string, (string seenLocoId, float minDist)> _conductorPassStateByWpId = [];
         private readonly Dictionary<string, float> _lastPsiLabelUpdateByWpId = [];
+        private readonly Dictionary<string, (float lastValue, double lastProgressGameSec)> _loadWaitStateByWpId = [];
+        private readonly Dictionary<string, (float lastCondSum, double lastProgressGameSec)> _repairWaitStateByWpId = [];
+        private readonly Dictionary<string, float> _mowWaitStartedAtByWpId = [];
+        private readonly Dictionary<string, float> _lastWaitLabelUpdateByWpId = [];
+
+        private const double LoadStallGameSeconds = 2 * 60 * 60;
+        private const double NoWaybillGameSeconds = 30 * 60;
+        private const float LoadProgressEpsilon = 0.001f;
+        private const float MowSettleRealSeconds = 2.5f;
+
+        public void ClearRuntimeState()
+        {
+            _timeSpentWaitingBeforeCutLookup.Clear();
+            _timeSpentWaitingForRefuel.Clear();
+            _locoIdsWithTroubleRefuelingByWaypointLocoId.Clear();
+            _refuelRetryAttemptsByLocoId.Clear();
+            _conductorPassStateByWpId.Clear();
+            _lastPsiLabelUpdateByWpId.Clear();
+            _loadWaitStateByWpId.Clear();
+            _repairWaitStateByWpId.Clear();
+            _mowWaitStartedAtByWpId.Clear();
+            _lastWaitLabelUpdateByWpId.Clear();
+        }
 
         private readonly int _refuelTimeoutSeconds = 15;
 
@@ -100,7 +123,7 @@ namespace WaypointQueue
             // ModLocator.Loader.LogDebug($"Trying to handle unresolved waypoint for {wp.Locomotive.Ident}:\n {wp.ToString()}");
             if (!wp.StopAtWaypoint)
             {
-                if (wp.MoveTrainPastWaypoint)
+                if (wp.MoveTrainPastWaypoint && !wp.HasMovedPastWaypoint)
                 {
                     if (OrderClearBeyondWaypoint(wp, ordersHelper))
                     {
@@ -147,6 +170,7 @@ namespace WaypointQueue
                 {
                     ResolveUncouplingOrders(wp);
                 }
+                ApplyMowActionIfRequested(wp);
                 if (wp.WillChangeMaxSpeed)
                 {
                     ResolveChangeMaxSpeed(wp);
@@ -162,7 +186,7 @@ namespace WaypointQueue
                 return TryEndWaiting(wp);
             }
 
-            if (wp.MoveTrainPastWaypoint)
+            if (wp.MoveTrainPastWaypoint && !wp.HasMovedPastWaypoint)
             {
                 if (OrderClearBeyondWaypoint(wp, ordersHelper))
                 {
@@ -260,6 +284,8 @@ namespace WaypointQueue
 
             _timeSpentWaitingBeforeCutLookup.Remove(wp.Id);
 
+            ApplyMowActionIfRequested(wp);
+
             if (wp.WillChangeMaxSpeed)
             {
                 ResolveChangeMaxSpeed(wp);
@@ -273,15 +299,33 @@ namespace WaypointQueue
             return true;
         }
 
+        private void ApplyMowActionIfRequested(ManagedWaypoint wp)
+        {
+            if (wp.MowAction == ManagedWaypoint.MowWorkCarAction.None || wp.HasAppliedMowAction || wp.Locomotive == null)
+                return;
+
+            MowAndLoadService.ApplyWorkCarOrder(wp.Locomotive, wp.MowAction, wp.MowMaintainToClass);
+            wp.HasAppliedMowAction = true;
+        }
+
         private void ResolveChangeMaxSpeed(ManagedWaypoint wp)
         {
             var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
-            int maxSpeedToSet = Mathf.Clamp(wp.MaxSpeedForChange, 0, 45);
+            int maxLimit = Mathf.Max(45, TrackSegment.RailroadSpeedLimitMph);
+            int maxSpeedToSet = wp.UseTrackSpeedLimitForMaxSpeed
+                ? TrackSegment.RailroadSpeedLimitMph
+                : Mathf.Clamp(wp.MaxSpeedForChange, 0, maxLimit);
             ordersHelper.SetOrdersValue(null, null, maxSpeedMph: maxSpeedToSet, null, null);
         }
 
         public bool CleanupBeforeRemovingWaypoint(ManagedWaypoint wp)
         {
+            _loadWaitStateByWpId.Remove(wp.Id);
+            _repairWaitStateByWpId.Remove(wp.Id);
+            _mowWaitStartedAtByWpId.Remove(wp.Id);
+            _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+            _lastPsiLabelUpdateByWpId.Remove(wp.Id);
+            _conductorPassStateByWpId.Remove(wp.Id);
             if (wp.CurrentlyRefueling && wp.Locomotive != null)
             {
                 var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
@@ -335,8 +379,16 @@ namespace WaypointQueue
             }
 
             // Reposition to refuel
-            if (wp.WillRefuel && !wp.CurrentlyRefueling && !wp.HasAnyCouplingOrders && !wp.MoveTrainPastWaypoint)
+            if (wp.WillRefuel && !wp.HasCompletedRefueling && !wp.CurrentlyRefueling && !wp.HasAnyCouplingOrders && !wp.MoveTrainPastWaypoint)
             {
+                if (wp.RefuelBelowPercent < 100 && !refuelService.NeedsRefuel(wp))
+                {
+                    ModLocator.Loader.Log($"Skipping {RefuelService.GetLabelForLoadId(wp.RefuelLoadId)} refuel for {wp.Locomotive.Ident}: fuel is already at or above {wp.RefuelBelowPercent}%");
+                    wp.HasCompletedRefueling = true;
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+
                 refuelService.OrderToRefuel(wp, ordersHelper, out var locosForRefuelList);
                 locosForRefuelList.ForEach(l =>
                 {
@@ -525,7 +577,7 @@ namespace WaypointQueue
                 if (!IsAnyCarSpotted(consist))
                 {
                     ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
-                    wp.ClearWaiting();
+                    wp.FinishWaiting();
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
                     return true;
                 }
@@ -533,6 +585,21 @@ namespace WaypointQueue
                 {
                     return false;
                 }
+            }
+
+            if (wp.WaitMode == ManagedWaypoint.WaitType.CarsLoaded || wp.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
+            {
+                return TryEndWaitingLoad(wp, unloading: wp.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded);
+            }
+
+            if (wp.WaitMode == ManagedWaypoint.WaitType.CarsRepaired)
+            {
+                return TryEndWaitingRepaired(wp);
+            }
+
+            if (wp.WaitMode == ManagedWaypoint.WaitType.MowWorkDone)
+            {
+                return TryEndWaitingMowWork(wp);
             }
 
             if (wp.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
@@ -543,7 +610,7 @@ namespace WaypointQueue
                 {
                     ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} brake pipe charged ({minPsi:0}/{targetPsi} psi)");
                     _lastPsiLabelUpdateByWpId.Remove(wp.Id);
-                    wp.ClearWaiting();
+                    wp.FinishWaiting();
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
                     return true;
                 }
@@ -564,7 +631,7 @@ namespace WaypointQueue
                 {
                     ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting for Conductor train");
                     _conductorPassStateByWpId.Remove(wp.Id);
-                    wp.ClearWaiting();
+                    wp.FinishWaiting();
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
                     return true;
                 }
@@ -574,12 +641,174 @@ namespace WaypointQueue
             if (TimeWeather.Now.TotalSeconds >= wp.WaitUntilGameTotalSeconds)
             {
                 ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
-                wp.ClearWaiting();
+                wp.FinishWaiting();
                 WaypointQueueController.Shared.UpdateWaypoint(wp);
                 return true;
             }
             //Loader.LogDebug($"Loco {wp.Locomotive.Ident} still waiting");
             return false;
+        }
+
+        private bool TryEndWaitingLoad(ManagedWaypoint wp, bool unloading)
+        {
+            var load = MowAndLoadService.MeasureLoads(wp.Locomotive);
+            if (load.Total == 0 || (unloading ? load.AllEmpty : load.AllFull))
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting ({(unloading ? "unloaded" : "loaded")})");
+                _loadWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            double nowGame = TimeWeather.Now.TotalSeconds;
+            if (!_loadWaitStateByWpId.TryGetValue(wp.Id, out var tracked))
+            {
+                tracked = (load.TotalFill, nowGame);
+                _loadWaitStateByWpId[wp.Id] = tracked;
+            }
+
+            bool progressed = unloading
+                ? load.TotalFill < tracked.lastValue - LoadProgressEpsilon
+                : load.TotalFill > tracked.lastValue + LoadProgressEpsilon;
+
+            if (progressed)
+            {
+                tracked = (load.TotalFill, nowGame);
+                _loadWaitStateByWpId[wp.Id] = tracked;
+            }
+            else if ((unloading ? load.AllEmptied : load.AllFilled) && nowGame - tracked.lastProgressGameSec > NoWaybillGameSeconds)
+            {
+                // MoW supply cars (and any car the industry does not give a new waybill) reach 100%/0%
+                // without changing waybill; advance cleanly after 30 game minutes.
+                Toast.Present($"{wp.Locomotive.DisplayName}: cars are {(unloading ? "empty" : "full")} (no new waybill) — continuing", ToastPosition.Bottom);
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} finished {(unloading ? "unloading" : "loading")} without new waybill (MoW/no-waybill fallback)");
+                _loadWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+            else if (nowGame - tracked.lastProgressGameSec > LoadStallGameSeconds)
+            {
+                int waiting = unloading ? load.Total - load.Empty : load.Total - load.Full;
+                _loadWaitStateByWpId.Remove(wp.Id);
+                throw new WaypointProcessingException(
+                    unloading
+                        ? $"Unloading stalled with {waiting} car{(waiting == 1 ? "" : "s")} not empty"
+                        : $"Loading stalled with {waiting} car{(waiting == 1 ? "" : "s")} not full",
+                    wp);
+            }
+
+            UpdateWaitStatusLabelThrottled(wp, $"{(unloading ? "Unloading" : "Loading")} ({MowAndLoadService.FormatLoadProgress(wp.Locomotive, unloading)})");
+            return false;
+        }
+
+        private bool TryEndWaitingRepaired(ManagedWaypoint wp)
+        {
+            var progress = MowAndLoadService.MeasureRepairs(wp.Locomotive);
+            if (progress.AllRepaired)
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting (repaired)");
+                _repairWaitStateByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            double nowGame = TimeWeather.Now.TotalSeconds;
+            if (!_repairWaitStateByWpId.TryGetValue(wp.Id, out var tracked))
+            {
+                tracked = (progress.ConditionSum, nowGame);
+                _repairWaitStateByWpId[wp.Id] = tracked;
+            }
+
+            if (progress.ConditionSum > tracked.lastCondSum + LoadProgressEpsilon)
+            {
+                tracked = (progress.ConditionSum, nowGame);
+                _repairWaitStateByWpId[wp.Id] = tracked;
+            }
+            else if (nowGame - tracked.lastProgressGameSec > LoadStallGameSeconds)
+            {
+                int waiting = progress.Total - progress.Repaired;
+                _repairWaitStateByWpId.Remove(wp.Id);
+                throw new WaypointProcessingException($"Repairs stalled with {waiting} car{(waiting == 1 ? "" : "s")} not repaired", wp);
+            }
+
+            UpdateWaitStatusLabelThrottled(wp, $"Repairing ({progress.Repaired}/{progress.Total})");
+            return false;
+        }
+
+        private bool TryEndWaitingMowWork(ManagedWaypoint wp)
+        {
+            float nowReal = Time.realtimeSinceStartup;
+            if (!_mowWaitStartedAtByWpId.TryGetValue(wp.Id, out float startedAt))
+            {
+                startedAt = nowReal;
+                _mowWaitStartedAtByWpId[wp.Id] = startedAt;
+            }
+
+            var eval = MowAndLoadService.EvaluateWorkCars(wp.Locomotive);
+            if (eval.Kind == MowAndLoadService.MowWorkStatusKind.NoWorkCars)
+            {
+                _mowWaitStartedAtByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            bool settled = nowReal - startedAt >= MowSettleRealSeconds && wp.Locomotive.IsStopped(1.5f);
+
+            if (eval.Kind == MowAndLoadService.MowWorkStatusKind.Done && settled)
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} completed MoW work in range");
+                _mowWaitStartedAtByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            if (eval.Kind == MowAndLoadService.MowWorkStatusKind.MissingMaterials && settled)
+            {
+                _mowWaitStartedAtByWpId.Remove(wp.Id);
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                if (wp.MowContinueIfOutOfMaterials)
+                {
+                    Toast.Present($"{wp.Locomotive.DisplayName}: {eval.StatusText} — continuing queue", ToastPosition.Bottom);
+                    ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident}: {eval.StatusText}; continuing queue as configured");
+                    wp.FinishWaiting();
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+                throw new WaypointProcessingException(eval.StatusText, wp);
+            }
+
+            if (eval.Kind == MowAndLoadService.MowWorkStatusKind.Failed && settled)
+            {
+                _mowWaitStartedAtByWpId.Remove(wp.Id);
+                throw new WaypointProcessingException(eval.StatusText, wp);
+            }
+
+            UpdateWaitStatusLabelThrottled(wp, $"MoW: {eval.StatusText}");
+            return false;
+        }
+
+        private void UpdateWaitStatusLabelThrottled(ManagedWaypoint wp, string statusText)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!_lastWaitLabelUpdateByWpId.TryGetValue(wp.Id, out float last) || now - last >= 1.5f)
+            {
+                _lastWaitLabelUpdateByWpId[wp.Id] = now;
+                if (wp.StatusLabel != statusText)
+                {
+                    wp.StatusLabel = statusText;
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                }
+            }
         }
 
         private bool IsAnyCarSpotted(IEnumerable<Car> consist)
@@ -600,9 +829,110 @@ namespace WaypointQueue
             return wp.WillWait && (
                 TryBeginWaitingDuration(wp)
                 || TryBeginWaitingUntilTime(wp)
+                || TryBeginWaitingUntilMorningOrTomorrow(wp)
                 || TryBeginWaitingUntilCarsNotSpotted(wp)
+                || TryBeginWaitingLoad(wp)
+                || TryBeginWaitingRepaired(wp)
+                || TryBeginWaitingMowWork(wp)
                 || TryBeginWaitingBrakePipeCharged(wp)
                 || TryBeginWaitingConductorTrainPass(wp));
+        }
+
+        private bool TryBeginWaitingUntilMorningOrTomorrow(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.UntilMorning && wp.WaitMode != ManagedWaypoint.WaitType.UntilTomorrow)
+                return false;
+
+            GameDateTime now = TimeWeather.Now;
+            GameDateTime target;
+            string label;
+            if (wp.WaitMode == ManagedWaypoint.WaitType.UntilTomorrow)
+            {
+                target = new GameDateTime(now.Day + 1, 0);
+                label = "Waiting until tomorrow (00:00)";
+            }
+            else
+            {
+                int serveHour = StateManager.Shared?.Storage?.InterchangeServeHour ?? 6;
+                target = new GameDateTime(now.Day, 0).AddingMinutes(serveHour * 60);
+                if (target.TotalSeconds <= now.TotalSeconds)
+                {
+                    target = new GameDateTime(now.Day + 1, 0).AddingMinutes(serveHour * 60);
+                }
+                label = $"Waiting until {serveHour:00}:00";
+            }
+
+            wp.WaitUntilGameTotalSeconds = target.TotalSeconds;
+            wp.StatusLabel = label;
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident}: {label} ({target})");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryBeginWaitingLoad(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.CarsLoaded && wp.WaitMode != ManagedWaypoint.WaitType.CarsUnloaded)
+                return false;
+
+            bool unloading = wp.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded;
+            var load = MowAndLoadService.MeasureLoads(wp.Locomotive);
+            if (load.Total == 0 || (unloading ? load.AllEmpty : load.AllFull))
+                return false;
+
+            _loadWaitStateByWpId[wp.Id] = (load.TotalFill, TimeWeather.Now.TotalSeconds);
+            wp.StatusLabel = $"{(unloading ? "Unloading" : "Loading")} ({MowAndLoadService.FormatLoadProgress(wp.Locomotive, unloading)})";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting until {(unloading ? "unloaded" : "loaded")} ({load.Total} loadable car(s))");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryBeginWaitingRepaired(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.CarsRepaired)
+                return false;
+
+            var progress = MowAndLoadService.MeasureRepairs(wp.Locomotive);
+            if (progress.AllRepaired)
+                return false;
+
+            if (!MowAndLoadService.IsOnRepairTrack(wp.Locomotive))
+            {
+                throw new WaypointProcessingException("Not on a repair track", wp);
+            }
+
+            _repairWaitStateByWpId[wp.Id] = (progress.ConditionSum, TimeWeather.Now.TotalSeconds);
+            wp.StatusLabel = $"Repairing ({progress.Repaired}/{progress.Total})";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting until repaired ({progress.Repaired}/{progress.Total})");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryBeginWaitingMowWork(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.MowWorkDone)
+                return false;
+
+            if (!MowAndLoadService.HasWorkCars(wp.Locomotive))
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} has no MoW work cars coupled; skipping Wait until MoW work done");
+                return false;
+            }
+
+            var eval = MowAndLoadService.EvaluateWorkCars(wp.Locomotive);
+            if (eval.Kind == MowAndLoadService.MowWorkStatusKind.Disabled)
+            {
+                MowAndLoadService.ApplyWorkCarOrder(wp.Locomotive, ManagedWaypoint.MowWorkCarAction.Enable, wp.MowMaintainToClass);
+            }
+
+            _mowWaitStartedAtByWpId[wp.Id] = Time.realtimeSinceStartup;
+            wp.StatusLabel = "MoW: Starting work...";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting until MoW work finishes in range");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
         }
 
         private bool TryBeginWaitingBrakePipeCharged(ManagedWaypoint wp)
@@ -713,7 +1043,13 @@ namespace WaypointQueue
                 if (TimetableReader.TryParseTime(wp.WaitUntilTimeString, out TimetableTime time))
                 {
                     wp.SetWaitUntilByMinutes(time.Minutes, out GameDateTime waitUntilTime);
-                    wp.StatusLabel = "Waiting before continuing";
+                    var locoState = WaypointQueue.State.ModStateManager.Shared?.GetLocoWaypointState(wp.LocomotiveId);
+                    if (locoState != null && locoState.RepeatQueue && waitUntilTime.TotalSeconds <= TimeWeather.Now.TotalSeconds)
+                    {
+                        waitUntilTime = new GameDateTime(TimeWeather.Now.Day + 1, 0).AddingMinutes(time.Minutes);
+                        wp.WaitUntilGameTotalSeconds = waitUntilTime.TotalSeconds;
+                    }
+                    wp.StatusLabel = $"Waiting until {wp.WaitUntilTimeString}";
                     wp.CurrentlyWaiting = true;
                     ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting until {waitUntilTime}");
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
@@ -745,7 +1081,7 @@ namespace WaypointQueue
         private bool OrderClearBeyondWaypoint(ManagedWaypoint waypoint, AutoEngineerOrdersHelper ordersHelper)
         {
             waypoint.StopAtWaypoint = true;
-            waypoint.MoveTrainPastWaypoint = false;
+            waypoint.HasMovedPastWaypoint = true;
 
             ModLocator.Loader.Log($"Beginning order to clear {waypoint.Locomotive.Ident} train past the waypoint");
             (_, Location furthestCarLocation) = carService.GetTrainEndLocations(waypoint.Locomotive, waypoint.Location, out _, out _, out _, out _, out _);

@@ -45,7 +45,20 @@ namespace WaypointQueue
                 steps.Add(uncouple);
 
             if (waypoint.WillRefuel && !string.IsNullOrEmpty(waypoint.RefuelLoadId))
-                steps.Add("refuel " + RefuelService.GetLabelForLoadId(waypoint.RefuelLoadId).ToLowerInvariant());
+            {
+                string below = waypoint.RefuelBelowPercent < 100 ? $" (<{waypoint.RefuelBelowPercent}%)" : "";
+                steps.Add("refuel " + RefuelService.GetLabelForLoadId(waypoint.RefuelLoadId).ToLowerInvariant() + below);
+            }
+
+            if (waypoint.MowAction == MowWorkCarAction.Enable)
+            {
+                string cls = waypoint.MowMaintainToClass >= 1 && waypoint.MowMaintainToClass <= 5 ? $" (C{waypoint.MowMaintainToClass})" : "";
+                steps.Add("enable MoW" + cls);
+            }
+            else if (waypoint.MowAction == MowWorkCarAction.Disable)
+            {
+                steps.Add("disable MoW");
+            }
 
             string wait = DescribeWait(waypoint);
             if (wait != null)
@@ -124,6 +137,18 @@ namespace WaypointQueue
                         : "wait until " + waypoint.WaitUntilTimeString;
                 case WaitType.CarsNotSpotted:
                     return "wait for cars to be spotted";
+                case WaitType.CarsLoaded:
+                    return "wait until loaded";
+                case WaitType.CarsUnloaded:
+                    return "wait until unloaded";
+                case WaitType.CarsRepaired:
+                    return "wait until repaired";
+                case WaitType.UntilMorning:
+                    return "wait until morning";
+                case WaitType.UntilTomorrow:
+                    return "wait until tomorrow";
+                case WaitType.MowWorkDone:
+                    return "wait for MoW work";
                 case WaitType.BrakePipeCharged:
                     return $"charge air to {waypoint.WaitBrakePipePsi} psi";
                 case WaitType.ConductorTrainPass:

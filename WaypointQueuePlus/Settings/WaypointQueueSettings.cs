@@ -89,6 +89,9 @@ namespace WaypointQueue.Settings
         // Allow WQP freights to take a passing siding for oncoming Conductor passenger trains by default
         public bool YieldToConductorByDefault = true;
 
+        // Automatically pass red ABS interlocking signals when the way ahead is clear of active trains (never in CTC mode)
+        public bool SmartSignalsByDefault = false;
+
         // Default target brake-pipe pressure (psi) for "Wait until brake pipe charged"
         public int DefaultTargetBrakePipePsi = 65;
 

@@ -144,6 +144,8 @@ namespace WaypointQueue
 
             ServiceProvider.AddSingleton<QueueHistoryService>(new QueueHistoryService());
 
+            ServiceProvider.AddSingleton<SmartSignalService>(new SmartSignalService());
+
             ServiceProvider.AddSingleton<CouplingService>(new CouplingService(
                 ServiceProvider.GetService<ICarService>(),
                 ServiceProvider.GetService<AutoEngineerService>(),

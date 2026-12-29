@@ -333,6 +333,23 @@ namespace WaypointQueue.UI
                     string stateTag = locoWaypointState.IsPaused
                         ? " <color=#e0a040>(Paused)</color>"
                         : (locoWaypointState.PauseAfterCurrent ? " <color=#e0a040>(Hold after #1)</color>" : "");
+                    if (locoWaypointState.RepeatQueue)
+                    {
+                        string repeatDetail = locoWaypointState.RepeatMaxLaps > 0
+                            ? $"Lap {locoWaypointState.RepeatLapsCompleted + 1}/{locoWaypointState.RepeatMaxLaps}"
+                            : (!string.IsNullOrEmpty(locoWaypointState.RepeatUntilTimeString)
+                                ? $"Repeat → {locoWaypointState.RepeatUntilTimeString}"
+                                : "Repeat");
+                        stateTag += $" <color=#6ec87a>({repeatDetail})</color>";
+                    }
+                    if (!string.IsNullOrEmpty(locoWaypointState.ChainRouteId))
+                    {
+                        var chainRoute = RouteRegistry.GetById(locoWaypointState.ChainRouteId);
+                        if (chainRoute != null)
+                        {
+                            stateTag += $" <color=#7cc4ff>(→ {chainRoute.Name})</color>";
+                        }
+                    }
                     headerBuilder.AddLabel($"{selectedLocomotive.Ident} ({waypointList.Count}){stateTag}");
                     headerBuilder.Spacer();
 
@@ -372,6 +389,13 @@ namespace WaypointQueue.UI
                         WaypointQueueController.Shared.RerouteCurrentWaypoint(selectedLocomotive.id));
                     AddOpt(new(locoWaypointState.PauseAfterCurrent ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Hold after current", "Pause the queue after waypoint 1 completes"), () =>
                         WaypointQueueController.Shared.TogglePauseAfterCurrent(selectedLocomotive.id));
+                    AddOpt(new(locoWaypointState.RepeatQueue ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Repeat queue", "Rotate completed waypoints to the back to loop this queue"), () =>
+                        WaypointQueueController.Shared.ToggleRepeatQueue(selectedLocomotive.id));
+                    AddOpt(new("Loop & chain options...", "Configure repeat lap limit, stop time, or a saved route to run next"), () =>
+                        PresentLoopAndChainModal(selectedLocomotive, locoWaypointState));
+                    bool smartSignalsEnabled = locoWaypointState.SmartSignals ?? ModLocator.Settings.SmartSignalsByDefault;
+                    AddOpt(new(smartSignalsEnabled ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Smart ABS signals", "Pass red ABS interlocking signals at restricted speed when clear (never in CTC)"), () =>
+                        WaypointQueueController.Shared.ToggleSmartSignals(selectedLocomotive.id));
                     if (ConductorBridge.IsConductorLoaded)
                     {
                         bool yieldingEnabled = locoWaypointState.YieldToConductor ?? ModLocator.Settings.YieldToConductorByDefault;
@@ -636,6 +660,11 @@ namespace WaypointQueue.UI
                 if (waypoint.WillChangeMaxSpeed && !waypoint.CurrentlyWaiting)
                 {
                     BuildChangeMaxSpeedField(waypoint, builder, onWaypointChange);
+                }
+
+                if (!waypoint.CurrentlyWaiting && (isRouteWindow || waypoint.MowAction != ManagedWaypoint.MowWorkCarAction.None || (waypoint.Locomotive != null && MowAndLoadService.HasWorkCars(waypoint.Locomotive))))
+                {
+                    BuildMowSection(waypoint, builder, onWaypointChange);
                 }
 
                 BuildWaitingSection(waypoint, builder, onWaypointChange);
@@ -1025,15 +1054,15 @@ namespace WaypointQueue.UI
             builder.AddField("Then change speed", builder.AddToggle(() => waypoint.WillChangeMaxSpeed, value =>
             {
                 waypoint.WillChangeMaxSpeed = value;
-                if (value && !isRouteWindow)
+                if (value && waypoint.MaxSpeedForChange <= 0 && !waypoint.UseTrackSpeedLimitForMaxSpeed)
                 {
                     int maxSpeed = 35;
-                    if (Multiplayer.IsHost)
+                    if (!isRouteWindow && Multiplayer.IsHost && waypoint.Locomotive != null)
                     {
                         AutoEngineerService autoEngineerService = ModLocator.ServiceProvider.GetService<AutoEngineerService>();
                         maxSpeed = autoEngineerService.GetOrdersMaxSpeed(waypoint.Locomotive);
                     }
-                    waypoint.WaypointTargetSpeed = maxSpeed;
+                    waypoint.MaxSpeedForChange = maxSpeed > 0 ? maxSpeed : 35;
                 }
                 onWaypointChange(waypoint);
             }));
@@ -1042,25 +1071,66 @@ namespace WaypointQueue.UI
 
         private UIPanelBuilder BuildChangeMaxSpeedField(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
+            int limit = Mathf.Max(45, Track.TrackSegment.RailroadSpeedLimitMph);
             var changeMaxSpeedField = builder.AddField($"Max speed", builder.HStack((UIPanelBuilder field) =>
             {
-                field.AddLabel($"{waypoint.MaxSpeedForChange} mph")
+                string speedText = waypoint.UseTrackSpeedLimitForMaxSpeed
+                    ? $"Max ({Track.TrackSegment.RailroadSpeedLimitMph} mph)"
+                    : $"{waypoint.MaxSpeedForChange} mph";
+                field.AddLabel(speedText)
                         .TextWrap(TextOverflowModes.Overflow, TextWrappingModes.NoWrap)
-                        .Width(100f);
+                        .Width(110f);
                 field.AddButtonCompact("-", delegate
                 {
-                    int result = Mathf.Max(waypoint.MaxSpeedForChange - GetOffsetAmount(), 0);
-                    waypoint.MaxSpeedForChange = result;
+                    int baseSpeed = waypoint.UseTrackSpeedLimitForMaxSpeed ? Track.TrackSegment.RailroadSpeedLimitMph : waypoint.MaxSpeedForChange;
+                    waypoint.UseTrackSpeedLimitForMaxSpeed = false;
+                    waypoint.MaxSpeedForChange = Mathf.Max(baseSpeed - GetOffsetAmount(), 0);
                     onWaypointChange(waypoint);
-                }).Disable(waypoint.MaxSpeedForChange <= 0).Width(24f);
+                }).Disable(!waypoint.UseTrackSpeedLimitForMaxSpeed && waypoint.MaxSpeedForChange <= 0).Width(24f);
                 field.AddButtonCompact("+", delegate
                 {
-                    waypoint.MaxSpeedForChange += GetOffsetAmount();
+                    int baseSpeed = waypoint.UseTrackSpeedLimitForMaxSpeed ? Track.TrackSegment.RailroadSpeedLimitMph : waypoint.MaxSpeedForChange;
+                    waypoint.UseTrackSpeedLimitForMaxSpeed = false;
+                    waypoint.MaxSpeedForChange = Mathf.Min(baseSpeed + GetOffsetAmount(), limit);
                     onWaypointChange(waypoint);
-                }).Width(24f);
+                }).Disable(!waypoint.UseTrackSpeedLimitForMaxSpeed && waypoint.MaxSpeedForChange >= limit).Width(24f);
+                field.Spacer(6f);
+                field.AddButtonCompact(waypoint.UseTrackSpeedLimitForMaxSpeed ? "Fixed" : "Max", delegate
+                {
+                    waypoint.UseTrackSpeedLimitForMaxSpeed = !waypoint.UseTrackSpeedLimitForMaxSpeed;
+                    if (!waypoint.UseTrackSpeedLimitForMaxSpeed && waypoint.MaxSpeedForChange <= 0)
+                    {
+                        waypoint.MaxSpeedForChange = Track.TrackSegment.RailroadSpeedLimitMph;
+                    }
+                    onWaypointChange(waypoint);
+                });
             }));
 
-            AddLabelOnlyTooltip(changeMaxSpeedField, "Change max speed", "Assigns a new max speed for the locomotive after reaching this waypoint.");
+            AddLabelOnlyTooltip(changeMaxSpeedField, "Change max speed", "Assigns a new max speed for the locomotive after reaching this waypoint. Click Max to restore the railroad's speed limit.");
+            return builder;
+        }
+
+        private UIPanelBuilder BuildMowSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            List<string> mowOptions = ["No change", "Enable work cars", "Disable work cars"];
+            var mowField = builder.AddField("MoW work cars", builder.AddDropdown(mowOptions, (int)waypoint.MowAction, val =>
+            {
+                waypoint.MowAction = (ManagedWaypoint.MowWorkCarAction)val;
+                onWaypointChange(waypoint);
+            }).Width(200f));
+            AddLabelOnlyTooltip(mowField, "MoW work cars", "Automatically enable or disable coupled Maintenance-of-Way work cars upon arriving at this waypoint.");
+
+            if (waypoint.MowAction == ManagedWaypoint.MowWorkCarAction.Enable)
+            {
+                List<string> classOptions = ["Keep current", "Class 1", "Class 2", "Class 3", "Class 4", "Class 5"];
+                int clsIdx = Mathf.Clamp(waypoint.MowMaintainToClass, 0, 5);
+                builder.AddField("Maintain to class", builder.AddDropdown(classOptions, clsIdx, val =>
+                {
+                    waypoint.MowMaintainToClass = val;
+                    onWaypointChange(waypoint);
+                }).Width(200f));
+            }
+
             return builder;
         }
 
@@ -1828,6 +1898,18 @@ namespace WaypointQueue.UI
 
             if (waypoint.WillRefuel)
             {
+                int[] thresholds = [100, 75, 50, 25];
+                List<string> thresholdLabels = ["Always", "Below 75%", "Below 50%", "Below 25%"];
+                int selectedThresholdIdx = Array.IndexOf(thresholds, waypoint.RefuelBelowPercent);
+                if (selectedThresholdIdx < 0) selectedThresholdIdx = 0;
+
+                var thresholdField = builder.AddField("Only refuel when", builder.AddDropdown(thresholdLabels, selectedThresholdIdx, idx =>
+                {
+                    waypoint.RefuelBelowPercent = thresholds[idx];
+                    onWaypointChange(waypoint);
+                }).Width(160f));
+                AddLabelOnlyTooltip(thresholdField, "Refuel threshold", "On repeating loops, skips refueling if fuel is already at or above this level.");
+
                 var refuelSpeedLimitField = builder.AddField($"Refuel speed limit", builder.HStack((UIPanelBuilder field) =>
                 {
                     field.AddLabel($"{waypoint.RefuelingSpeedLimit} mph")
@@ -1935,6 +2017,23 @@ namespace WaypointQueue.UI
                     {
                         label = "cars are not spotted";
                     }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsLoaded)
+                    {
+                        label = $"loaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, false)})";
+                    }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
+                    {
+                        label = $"unloaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, true)})";
+                    }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsRepaired)
+                    {
+                        label = $"repaired ({MowAndLoadService.FormatRepairProgress(waypoint.Locomotive)})";
+                    }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.MowWorkDone)
+                    {
+                        var eval = MowAndLoadService.EvaluateWorkCars(waypoint.Locomotive);
+                        label = $"MoW ({eval.StatusText})";
+                    }
                     else if (waypoint.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
                     {
                         float psi = _carService?.GetMinimumBrakePipePsi(waypoint.Locomotive) ?? 0f;
@@ -1951,7 +2050,7 @@ namespace WaypointQueue.UI
                     field.Spacer();
                     field.AddButtonCompact("Skip wait", delegate
                     {
-                        waypoint.ClearWaiting();
+                        waypoint.SkipCurrentWait();
                         onWaypointChange(waypoint);
                     });
                     field.Spacer(8f);
@@ -1969,49 +2068,70 @@ namespace WaypointQueue.UI
             }
             builder.AddField("Then wait", builder.HStack((UIPanelBuilder builder) =>
             {
-                List<string> waitOptions = [
-                    "Remove wait",
-                    "For a duration of time",
-                    "Until a specific time",
-                    "Until cars are not spotted",
-                    "Until brake pipe charged"
+                int serveHour = Game.State.StateManager.Shared?.Storage?.InterchangeServeHour ?? 6;
+                List<(string Label, ManagedWaypoint.WaitType? Mode)> waitEntries = [
+                    ("Remove wait", null),
+                    ("For a duration of time", ManagedWaypoint.WaitType.Duration),
+                    ("Until a specific time", ManagedWaypoint.WaitType.SpecificTime),
+                    ($"Until morning ({serveHour:00}:00)", ManagedWaypoint.WaitType.UntilMorning),
+                    ("Until tomorrow (00:00)", ManagedWaypoint.WaitType.UntilTomorrow),
+                    ("Until cars are not spotted", ManagedWaypoint.WaitType.CarsNotSpotted),
+                    ("Until loaded (freight / MoW)", ManagedWaypoint.WaitType.CarsLoaded),
+                    ("Until unloaded (freight / MoW)", ManagedWaypoint.WaitType.CarsUnloaded),
+                    ("Until repaired", ManagedWaypoint.WaitType.CarsRepaired),
+                    ("Until MoW work done", ManagedWaypoint.WaitType.MowWorkDone),
+                    ("Until brake pipe charged", ManagedWaypoint.WaitType.BrakePipeCharged),
                 ];
                 if (ConductorBridge.IsConductorLoaded)
                 {
-                    waitOptions.Add("Until Conductor train passes");
+                    waitEntries.Add(("Until Conductor train passes", ManagedWaypoint.WaitType.ConductorTrainPass));
                 }
 
-                int selectedIndex = (int)waypoint.WaitMode + 1;
-                if (selectedIndex >= waitOptions.Count) selectedIndex = 1;
+                List<string> waitOptions = waitEntries.Select(e => e.Label).ToList();
+                int selectedIndex = waitEntries.FindIndex(e => e.Mode == waypoint.WaitMode);
+                if (selectedIndex < 0) selectedIndex = 1;
 
                 builder.AddDropdown(waitOptions, selectedIndex, (int value) =>
                 {
-                    switch (value)
+                    if (value < 0 || value >= waitEntries.Count) return;
+                    var chosen = waitEntries[value].Mode;
+                    if (!chosen.HasValue)
                     {
-                        case 0:
-                            waypoint.WillWait = false;
-                            break;
-                        case 1:
-                            waypoint.WaitMode = ManagedWaypoint.WaitType.Duration; break;
-                        case 2:
-                            waypoint.WaitMode = ManagedWaypoint.WaitType.SpecificTime; break;
-                        case 3:
-                            waypoint.WaitMode = ManagedWaypoint.WaitType.CarsNotSpotted; break;
-                        case 4:
-                            waypoint.WaitMode = ManagedWaypoint.WaitType.BrakePipeCharged;
-                            if (waypoint.WaitBrakePipePsi < 45)
-                                waypoint.WaitBrakePipePsi = ModLocator.Settings.DefaultTargetBrakePipePsi;
-                            break;
-                        case 5:
-                            waypoint.WaitMode = ManagedWaypoint.WaitType.ConductorTrainPass; break;
-                        default:
-                            break;
+                        waypoint.WillWait = false;
+                    }
+                    else
+                    {
+                        waypoint.WaitMode = chosen.Value;
+                        if (chosen.Value == ManagedWaypoint.WaitType.BrakePipeCharged && waypoint.WaitBrakePipePsi < 45)
+                        {
+                            waypoint.WaitBrakePipePsi = ModLocator.Settings.DefaultTargetBrakePipePsi;
+                        }
                     }
                     onWaypointChange(waypoint);
                 }).Width(250f);
             }));
 
             builder.Spacer(8f);
+
+            if (waypoint.WaitMode == ManagedWaypoint.WaitType.MowWorkDone)
+            {
+                var mowContField = builder.AddField("If out of materials", builder.HStack(row =>
+                {
+                    row.AddToggle(() => waypoint.MowContinueIfOutOfMaterials, val =>
+                    {
+                        waypoint.MowContinueIfOutOfMaterials = val;
+                        onWaypointChange(waypoint);
+                    });
+                    row.Spacer(6f);
+                    row.AddLabel("Continue queue (e.g. return to reload)");
+                }));
+                AddLabelOnlyTooltip(mowContField, "MoW out of materials", "When checked, finishes waiting and moves on to the next waypoint if MoW supplies run out. When unchecked, pauses with an error.");
+            }
+
+            if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsLoaded || waypoint.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
+            {
+                builder.AddLabel("<size=82%><color=#9a9a9a>Waits for freight/MoW cars to fill or empty. Auto-completes after 30 game min if no new waybill is issued (MoW).</color></size>");
+            }
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
             {
@@ -2394,6 +2514,7 @@ namespace WaypointQueue.UI
                 if (st.Waypoints.Any(w => w.Errors.Any())) tag = " [ERR]";
                 else if (st.IsPaused) tag = " [Paused]";
                 else if (_conductorMeetService != null && _conductorMeetService.IsYielding(st.LocomotiveId)) tag = " [Yielding]";
+                else if (st.RepeatQueue) tag = " [Repeat]";
                 labels.Add($"{st.Locomotive.Ident} ({st.Waypoints.Count}){tag}");
                 locos.Add(st.Locomotive);
             }
@@ -2588,6 +2709,98 @@ namespace WaypointQueue.UI
                     builder.AddLabel($"<size=85%><color=#9a9a9a>{prefix}{entry.Description} ({entry.Outcome})</color></size>");
                 }
             }
+        }
+
+        private void PresentLoopAndChainModal(BaseLocomotive loco, LocoWaypointState state)
+        {
+            bool repeat = state.RepeatQueue;
+            int maxLaps = state.RepeatMaxLaps;
+            string untilTime = state.RepeatUntilTimeString ?? "";
+            string chainRouteId = state.ChainRouteId ?? "";
+
+            var routes = ModStateManager.Shared.Routes.Values
+                .OrderBy(r => r.Section ?? "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.Name ?? "", StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            List<string> routeLabels = ["None (stop when done)"];
+            List<string> routeIds = [""];
+            foreach (var r in routes)
+            {
+                routeLabels.Add(string.IsNullOrEmpty(r.Section) ? r.Name : $"[{r.Section}] {r.Name}");
+                routeIds.Add(r.Id);
+            }
+            int chainIdx = Math.Max(0, routeIds.IndexOf(chainRouteId));
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel($"Loop & chain — {loco.Ident}", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(8f);
+
+                builder.AddField("Repeat queue", builder.AddToggle(() => repeat, val =>
+                {
+                    repeat = val;
+                    builder.Rebuild();
+                }));
+
+                if (repeat)
+                {
+                    builder.AddField("Max laps", builder.HStack(row =>
+                    {
+                        row.AddLabel(maxLaps == 0 ? "Unlimited" : $"{maxLaps} lap{(maxLaps == 1 ? "" : "s")}").Width(100f);
+                        row.AddButtonCompact("-", () =>
+                        {
+                            maxLaps = Mathf.Max(0, maxLaps - 1);
+                            builder.Rebuild();
+                        }).Disable(maxLaps <= 0).Width(24f);
+                        row.AddButtonCompact("+", () =>
+                        {
+                            maxLaps = Mathf.Min(99, maxLaps + 1);
+                            builder.Rebuild();
+                        }).Width(24f);
+                    }));
+
+                    builder.AddField("Stop after (HH:MM)", builder.HStack(row =>
+                    {
+                        row.AddInputField(untilTime, v => untilTime = v ?? "", "Optional, e.g. 18:00", 5).Width(130f);
+                        row.Spacer(6f);
+                        row.AddButtonCompact("Clear", () =>
+                        {
+                            untilTime = "";
+                            builder.Rebuild();
+                        });
+                    }));
+                }
+
+                builder.AddField("Then run route", builder.AddDropdown(routeLabels, chainIdx, idx =>
+                {
+                    chainIdx = idx;
+                    chainRouteId = routeIds[idx];
+                }));
+
+                builder.AddLabel("<size=82%><color=#9a9a9a>When the queue (or repeat loop) finishes, it automatically loads and starts the chosen saved route.</color></size>");
+                builder.Spacer(12f);
+
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Apply", () =>
+                    {
+                        string trimmedUntil = (untilTime ?? "").Trim();
+                        if (repeat && !string.IsNullOrEmpty(trimmedUntil) && !TimetableReader.TryParseTime(trimmedUntil, out _))
+                        {
+                            Toast.Present("Stop time must be in HH:MM 24-hour format (e.g. 18:00).");
+                            return;
+                        }
+                        WaypointQueueController.Shared.SetRepeatAndChainOptions(loco.id, repeat, maxLaps, trimmedUntil, chainRouteId);
+                        dismiss();
+                    });
+                });
+            }, false, 480);
         }
 
         private void PresentSaveQueueAsRouteModal(BaseLocomotive loco)

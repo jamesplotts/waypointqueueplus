@@ -80,7 +80,20 @@ namespace WaypointQueue
             SpecificTime,
             CarsNotSpotted,
             BrakePipeCharged,
-            ConductorTrainPass
+            ConductorTrainPass,
+            CarsLoaded,
+            CarsUnloaded,
+            CarsRepaired,
+            UntilMorning,
+            UntilTomorrow,
+            MowWorkDone
+        }
+
+        public enum MowWorkCarAction
+        {
+            None,
+            Enable,
+            Disable
         }
         public enum PostCoupleCutType
         {
@@ -254,7 +267,9 @@ namespace WaypointQueue
         public string RefuelLoadId { get; set; }
         public float RefuelMaxCapacity { get; set; }
         public bool WillRefuel { get; set; }
+        public int RefuelBelowPercent { get; set; } = 100;
         public bool CurrentlyRefueling { get; set; }
+        public bool HasCompletedRefueling { get; set; }
         public int RefuelingSpeedLimit { get; set; } = 5;
         public int MaxSpeedAfterRefueling { get; set; }
         public bool RefuelLoaderAnimated { get; set; }
@@ -294,6 +309,7 @@ namespace WaypointQueue
         public int WaypointTargetSpeed { get; set; } = 0;
         public bool WillChangeMaxSpeed { get; set; } = false;
         public int MaxSpeedForChange { get; set; }
+        public bool UseTrackSpeedLimitForMaxSpeed { get; set; } = false;
 
 
         [JsonProperty("CouplingSearchMode")]
@@ -441,8 +457,13 @@ namespace WaypointQueue
         public int WaitBrakePipePsi { get; set; } = 65;
         public string WaitForConductorLocoId { get; set; } = string.Empty;
         public bool StartConductorOnComplete { get; set; }
+        public MowWorkCarAction MowAction { get; set; } = MowWorkCarAction.None;
+        public int MowMaintainToClass { get; set; } = 0;
+        public bool MowContinueIfOutOfMaterials { get; set; } = false;
+        public bool HasAppliedMowAction { get; set; }
 
         public bool MoveTrainPastWaypoint { get; set; }
+        public bool HasMovedPastWaypoint { get; set; }
         public bool CurrentlyWaitingBeforeCutting { get; set; }
 
         public string StatusLabel { get; set; } = "Inactive";
@@ -643,7 +664,7 @@ namespace WaypointQueue
             {
                 WaitingWasSkipped = true;
             }
-            ModLocator.Loader.LogDebug($"Clear waiting for {Locomotive.Ident} at {LocationString}");
+            ModLocator.Loader.LogDebug($"Clear waiting for {Locomotive?.Ident} at {LocationString}");
             WillWait = false;
             CurrentlyWaiting = false;
             WaitMode = WaitType.Duration;
@@ -654,19 +675,68 @@ namespace WaypointQueue
             WaitForConductorLocoId = "";
         }
 
+        /// <summary>
+        /// Ends an active wait without wiping the configured wait settings, so repeating queues
+        /// run the same wait again on the next lap.
+        /// </summary>
+        public void FinishWaiting()
+        {
+            CurrentlyWaiting = false;
+            WaitUntilGameTotalSeconds = 0;
+        }
+
+        /// <summary>
+        /// Skips the current active wait immediately while preserving the wait configuration for future laps.
+        /// </summary>
+        public void SkipCurrentWait()
+        {
+            if (CurrentlyWaiting)
+            {
+                WaitingWasSkipped = true;
+            }
+            CurrentlyWaiting = false;
+            WaitUntilGameTotalSeconds = 0;
+        }
+
+        /// <summary>
+        /// Resets transient runtime execution flags while keeping all user-configured waypoint orders intact,
+        /// allowing the waypoint to run cleanly on the next lap of a repeating queue.
+        /// </summary>
+        public void ResetForNextLap()
+        {
+            StatusLabel = "Inactive";
+            CurrentlyWaiting = false;
+            WaitingWasSkipped = false;
+            WaitUntilGameTotalSeconds = 0;
+            CurrentlyRefueling = false;
+            HasCompletedRefueling = false;
+            RefuelLoaderAnimated = false;
+            RepositioningToRetryRefuel = false;
+            RefuelLocoIdsQueue = [];
+            CurrentlyCouplingNearby = false;
+            CurrentlyCouplingSpecificCar = false;
+            CurrentlyWaitingBeforeCutting = false;
+            HasResolvedBrakeSystemOnCouple = false;
+            HasMovedPastWaypoint = false;
+            HasAppliedMowAction = false;
+            Errors = [];
+
+            if (!string.IsNullOrEmpty(MarkLocationString))
+            {
+                try
+                {
+                    Location original = Graph.Shared.ResolveLocationString(MarkLocationString);
+                    OverwriteLocation(original);
+                }
+                catch { }
+            }
+        }
+
         public ManagedWaypoint DuplicateForSameLoco()
         {
             var copy = FromPropertyValue(ToPropertyValue());
             copy.Id = Guid.NewGuid().ToString();
-            copy.StatusLabel = "Inactive";
-            copy.CurrentlyWaiting = false;
-            copy.WaitingWasSkipped = false;
-            copy.CurrentlyRefueling = false;
-            copy.CurrentlyCouplingNearby = false;
-            copy.CurrentlyCouplingSpecificCar = false;
-            copy.CurrentlyWaitingBeforeCutting = false;
-            copy.HasResolvedBrakeSystemOnCouple = false;
-            copy.Errors = [];
+            copy.ResetForNextLap();
             return copy;
         }
 
@@ -700,6 +770,7 @@ namespace WaypointQueue
                 copy = ManagedWaypoint.FromPropertyValue(this.ToPropertyValue());
                 copy.Id = Guid.NewGuid().ToString();
                 copy.LocomotiveId = loco?.id ?? null;
+                copy.ResetForNextLap();
                 return true;
             }
             else
@@ -748,7 +819,9 @@ namespace WaypointQueue
                    RefuelLoadId == other.RefuelLoadId &&
                    RefuelMaxCapacity.Equals(other.RefuelMaxCapacity) &&
                    WillRefuel == other.WillRefuel &&
+                   RefuelBelowPercent == other.RefuelBelowPercent &&
                    CurrentlyRefueling == other.CurrentlyRefueling &&
+                   HasCompletedRefueling == other.HasCompletedRefueling &&
                    RepositioningToRetryRefuel == other.RepositioningToRetryRefuel &&
                    RefuelingSpeedLimit == other.RefuelingSpeedLimit &&
                    MaxSpeedAfterRefueling == other.MaxSpeedAfterRefueling &&
@@ -771,6 +844,7 @@ namespace WaypointQueue
                    WaypointTargetSpeed == other.WaypointTargetSpeed &&
                    WillChangeMaxSpeed == other.WillChangeMaxSpeed &&
                    MaxSpeedForChange == other.MaxSpeedForChange &&
+                   UseTrackSpeedLimitForMaxSpeed == other.UseTrackSpeedLimitForMaxSpeed &&
                    CouplingSearchMode == other.CouplingSearchMode &&
                    UncouplingMode == other.UncouplingMode &&
                    CurrentlyCouplingNearby == other.CurrentlyCouplingNearby &&
@@ -786,7 +860,12 @@ namespace WaypointQueue
                    WaitBrakePipePsi == other.WaitBrakePipePsi &&
                    WaitForConductorLocoId == other.WaitForConductorLocoId &&
                    StartConductorOnComplete == other.StartConductorOnComplete &&
+                   MowAction == other.MowAction &&
+                   MowMaintainToClass == other.MowMaintainToClass &&
+                   MowContinueIfOutOfMaterials == other.MowContinueIfOutOfMaterials &&
+                   HasAppliedMowAction == other.HasAppliedMowAction &&
                    MoveTrainPastWaypoint == other.MoveTrainPastWaypoint &&
+                   HasMovedPastWaypoint == other.HasMovedPastWaypoint &&
                    CurrentlyWaitingBeforeCutting == other.CurrentlyWaitingBeforeCutting &&
                    StatusLabel == other.StatusLabel &&
                    Name == other.Name &&
@@ -852,7 +931,9 @@ namespace WaypointQueue
                 [ValueKeys.RefuelLoadName] = Value.String(RefuelLoadId),
                 [ValueKeys.RefuelMaxCapacity] = Value.Float(RefuelMaxCapacity),
                 [ValueKeys.WillRefuel] = Value.Bool(WillRefuel),
+                [ValueKeys.RefuelBelowPercent] = Value.Int(RefuelBelowPercent),
                 [ValueKeys.CurrentlyRefueling] = Value.Bool(CurrentlyRefueling),
+                [ValueKeys.HasCompletedRefueling] = Value.Bool(HasCompletedRefueling),
                 [ValueKeys.RepositioningToRetryRefuel] = Value.Bool(RepositioningToRetryRefuel),
                 [ValueKeys.RefuelingSpeedLimit] = Value.Int(RefuelingSpeedLimit),
                 [ValueKeys.MaxSpeedAfterRefueling] = Value.Int(MaxSpeedAfterRefueling),
@@ -875,6 +956,7 @@ namespace WaypointQueue
                 [ValueKeys.WaypointTargetSpeed] = Value.Int(WaypointTargetSpeed),
                 [ValueKeys.WillChangeMaxSpeed] = Value.Bool(WillChangeMaxSpeed),
                 [ValueKeys.MaxSpeedForChange] = Value.Int(MaxSpeedForChange),
+                [ValueKeys.UseTrackSpeedLimitForMaxSpeed] = Value.Bool(UseTrackSpeedLimitForMaxSpeed),
                 [ValueKeys.CouplingSearchMode] = Value.Int((int)_couplingSearchMode),
                 [ValueKeys.UncouplingMode] = Value.Int((int)_uncouplingMode),
                 [ValueKeys.CurrentlyCouplingNearby] = Value.Bool(CurrentlyCouplingNearby),
@@ -891,8 +973,13 @@ namespace WaypointQueue
                 [ValueKeys.WaitBrakePipePsi] = Value.Int(WaitBrakePipePsi),
                 [ValueKeys.WaitForConductorLocoId] = Value.String(WaitForConductorLocoId ?? ""),
                 [ValueKeys.StartConductorOnComplete] = Value.Bool(StartConductorOnComplete),
+                [ValueKeys.MowAction] = Value.Int((int)MowAction),
+                [ValueKeys.MowMaintainToClass] = Value.Int(MowMaintainToClass),
+                [ValueKeys.MowContinueIfOutOfMaterials] = Value.Bool(MowContinueIfOutOfMaterials),
+                [ValueKeys.HasAppliedMowAction] = Value.Bool(HasAppliedMowAction),
                 [ValueKeys.ExcludeMatchingCarsFromCut] = Value.Bool(ExcludeMatchingCarsFromCut),
                 [ValueKeys.MoveTrainPastWaypoint] = Value.Bool(MoveTrainPastWaypoint),
+                [ValueKeys.HasMovedPastWaypoint] = Value.Bool(HasMovedPastWaypoint),
                 [ValueKeys.CurrentlyWaitingBeforeCutting] = Value.Bool(CurrentlyWaitingBeforeCutting),
                 [ValueKeys.StatusLabel] = Value.String(StatusLabel),
                 [ValueKeys.Errors] = Value.Array(Errors.Select(e => e.ToPropertyValue()).ToList()),
@@ -1074,6 +1161,46 @@ namespace WaypointQueue
                 waypoint.StartConductorOnComplete = startCondVal.BoolValue;
             }
 
+            if (dict.TryGetValue(ValueKeys.RefuelBelowPercent, out Value refuelBelowVal) && !refuelBelowVal.IsNull)
+            {
+                waypoint.RefuelBelowPercent = refuelBelowVal.IntValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.HasCompletedRefueling, out Value hasRefueledVal) && !hasRefueledVal.IsNull)
+            {
+                waypoint.HasCompletedRefueling = hasRefueledVal.BoolValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.UseTrackSpeedLimitForMaxSpeed, out Value useMaxSpdVal) && !useMaxSpdVal.IsNull)
+            {
+                waypoint.UseTrackSpeedLimitForMaxSpeed = useMaxSpdVal.BoolValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.MowAction, out Value mowActionVal) && !mowActionVal.IsNull)
+            {
+                waypoint.MowAction = (MowWorkCarAction)mowActionVal.IntValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.MowMaintainToClass, out Value mowClassVal) && !mowClassVal.IsNull)
+            {
+                waypoint.MowMaintainToClass = mowClassVal.IntValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.MowContinueIfOutOfMaterials, out Value mowContVal) && !mowContVal.IsNull)
+            {
+                waypoint.MowContinueIfOutOfMaterials = mowContVal.BoolValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.HasAppliedMowAction, out Value hasMowVal) && !hasMowVal.IsNull)
+            {
+                waypoint.HasAppliedMowAction = hasMowVal.BoolValue;
+            }
+
+            if (dict.TryGetValue(ValueKeys.HasMovedPastWaypoint, out Value hasMovedPastVal) && !hasMovedPastVal.IsNull)
+            {
+                waypoint.HasMovedPastWaypoint = hasMovedPastVal.BoolValue;
+            }
+
             return waypoint;
         }
 
@@ -1107,7 +1234,9 @@ namespace WaypointQueue
             internal static string RefuelLoadName = "refuel_load_name";
             internal static string RefuelMaxCapacity = "refuel_max_capacity";
             internal static string WillRefuel = "will_refuel";
+            internal static string RefuelBelowPercent = "wqp_refuel_below_percent";
             internal static string CurrentlyRefueling = "currently_refueling";
+            internal static string HasCompletedRefueling = "wqp_has_completed_refueling";
             internal static string RepositioningToRetryRefuel = "repositioning_to_retry_refuel";
             internal static string RefuelingSpeedLimit = "refueling_speed_limit";
             internal static string MaxSpeedAfterRefueling = "max_speed_after_refueling";
@@ -1131,6 +1260,7 @@ namespace WaypointQueue
             internal static string WaypointTargetSpeed = "waypoint_target_speed";
             internal static string WillChangeMaxSpeed = "will_change_max_speed";
             internal static string MaxSpeedForChange = "max_speed_for_change";
+            internal static string UseTrackSpeedLimitForMaxSpeed = "wqp_use_track_speed_limit";
             internal static string CouplingSearchMode = "coupling_search_mode";
             internal static string UncouplingMode = "uncoupling_mode";
             internal static string CurrentlyCouplingNearby = "currently_coupling_nearby";
@@ -1149,7 +1279,12 @@ namespace WaypointQueue
             internal static string WaitBrakePipePsi = "wqp_wait_brake_pipe_psi";
             internal static string WaitForConductorLocoId = "wqp_wait_conductor_loco_id";
             internal static string StartConductorOnComplete = "wqp_start_conductor_on_complete";
+            internal static string MowAction = "wqp_mow_action";
+            internal static string MowMaintainToClass = "wqp_mow_maintain_to_class";
+            internal static string MowContinueIfOutOfMaterials = "wqp_mow_continue_if_out_of_materials";
+            internal static string HasAppliedMowAction = "wqp_has_applied_mow_action";
             internal static string MoveTrainPastWaypoint = "move_train_past_waypoint";
+            internal static string HasMovedPastWaypoint = "wqp_has_moved_past_waypoint";
             internal static string CurrentlyWaitingBeforeCutting = "currently_waiting_before_cutting";
             internal static string StatusLabel = "status_label";
             internal static string Errors = "errors";
