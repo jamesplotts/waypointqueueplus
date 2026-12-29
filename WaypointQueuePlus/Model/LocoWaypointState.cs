@@ -27,6 +27,8 @@ namespace WaypointQueue
         public string RepeatLapAnchorWaypointId { get; set; } = string.Empty;
         public string ChainRouteId { get; set; } = string.Empty;
         public bool? SmartSignals { get; set; }
+        public string LastLeftCarId { get; set; } = string.Empty;
+        public Dictionary<string, string> CutCarIdByWaypointId { get; set; } = [];
 
         [JsonIgnore]
         public BaseLocomotive Locomotive
@@ -79,6 +81,9 @@ namespace WaypointQueue
                 (RepeatLapAnchorWaypointId ?? "") == (other.RepeatLapAnchorWaypointId ?? "") &&
                 (ChainRouteId ?? "") == (other.ChainRouteId ?? "") &&
                 SmartSignals == other.SmartSignals &&
+                (LastLeftCarId ?? "") == (other.LastLeftCarId ?? "") &&
+                CutCarIdByWaypointId.Count == other.CutCarIdByWaypointId.Count &&
+                CutCarIdByWaypointId.All(kv => other.CutCarIdByWaypointId.TryGetValue(kv.Key, out string v) && v == kv.Value) &&
                 Waypoints.SequenceEqual(other.Waypoints);
         }
 
@@ -136,6 +141,15 @@ namespace WaypointQueue
             {
                 dictionary[ValueKeys.SmartSignals] = Value.Bool(SmartSignals.Value);
             }
+            if (!string.IsNullOrEmpty(LastLeftCarId))
+            {
+                dictionary[ValueKeys.LastLeftCarId] = Value.String(LastLeftCarId);
+            }
+            if (CutCarIdByWaypointId != null && CutCarIdByWaypointId.Count > 0)
+            {
+                dictionary[ValueKeys.CutCarIdByWaypointId] = Value.Dictionary(
+                    CutCarIdByWaypointId.ToDictionary(kv => kv.Key, kv => Value.String(kv.Value ?? "")));
+            }
 
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
         }
@@ -173,6 +187,17 @@ namespace WaypointQueue
                 state.ChainRouteId = chainVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.SmartSignals, out Value smartSigVal) && !smartSigVal.IsNull)
                 state.SmartSignals = smartSigVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.LastLeftCarId, out Value lastLeftVal) && !lastLeftVal.IsNull)
+                state.LastLeftCarId = lastLeftVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.CutCarIdByWaypointId, out Value cutMapVal) && !cutMapVal.IsNull && cutMapVal.Type == KeyValue.Runtime.ValueType.Dictionary)
+            {
+                foreach (var kv in cutMapVal.DictionaryValue)
+                {
+                    string carId = kv.Value.StringValueOrDefault(null);
+                    if (!string.IsNullOrEmpty(carId))
+                        state.CutCarIdByWaypointId[kv.Key] = carId;
+                }
+            }
 
             return state;
         }
@@ -193,6 +218,8 @@ namespace WaypointQueue
             internal static readonly string RepeatLapAnchorWaypointId = "wqp_repeat_lap_anchor";
             internal static readonly string ChainRouteId = "wqp_chain_route_id";
             internal static readonly string SmartSignals = "wqp_smart_signals";
+            internal static readonly string LastLeftCarId = "wqp_last_left_car_id";
+            internal static readonly string CutCarIdByWaypointId = "wqp_cut_car_id_by_wp_id";
         }
     }
 }

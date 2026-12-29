@@ -40,6 +40,7 @@ namespace WaypointQueue
         private readonly Dictionary<string, (float lastCondSum, double lastProgressGameSec)> _repairWaitStateByWpId = [];
         private readonly Dictionary<string, float> _mowWaitStartedAtByWpId = [];
         private readonly Dictionary<string, float> _lastWaitLabelUpdateByWpId = [];
+        private readonly Dictionary<string, TurntableRunner> _turntableRunnersByWpId = [];
 
         private sealed class TrainPassTracker
         {
@@ -70,6 +71,7 @@ namespace WaypointQueue
             _repairWaitStateByWpId.Clear();
             _mowWaitStartedAtByWpId.Clear();
             _lastWaitLabelUpdateByWpId.Clear();
+            _turntableRunnersByWpId.Clear();
         }
 
         private readonly int _refuelTimeoutSeconds = 15;
@@ -129,6 +131,22 @@ namespace WaypointQueue
             if (wp.WaitingWasSkipped)
             {
                 return true;
+            }
+
+            if (wp.IsTurntableOrder && !wp.HasCompletedTurntable)
+            {
+                if (!TryResolveTurntableOrder(wp))
+                {
+                    return false;
+                }
+            }
+
+            if (wp.CurrentlyRunningAround && !wp.HasCompletedRunAround)
+            {
+                if (!TryContinueRunAround(wp, ordersHelper))
+                {
+                    return false;
+                }
             }
 
             ApplyTimetableSymbolIfRequested(wp);
@@ -239,6 +257,15 @@ namespace WaypointQueue
                 }
             }
 
+            // Try Couple Back / Couple to cut from earlier waypoint
+            if ((wp.WillCoupleBack || wp.WillCoupleToWaypointCut) && !wp.CurrentlyCouplingBack)
+            {
+                if (TryStartCoupleBack(wp, ordersHelper))
+                {
+                    return false;
+                }
+            }
+
             // Connecting air and releasing handbrakes may be done before being completely stopped
             if (!wp.HasResolvedBrakeSystemOnCouple && wp.IsCoupling && !wp.CurrentlyRefueling && wp.TryResolveCoupleToCar(out Car _))
             {
@@ -297,6 +324,14 @@ namespace WaypointQueue
 
             _timeSpentWaitingBeforeCutLookup.Remove(wp.Id);
 
+            if (wp.RunAroundMode != ManagedWaypoint.RunAroundSide.None && !wp.HasCompletedRunAround && !wp.CurrentlyRunningAround)
+            {
+                if (TryStartRunAround(wp, ordersHelper))
+                {
+                    return false;
+                }
+            }
+
             ApplyMowActionIfRequested(wp);
 
             if (wp.WillChangeMaxSpeed)
@@ -340,6 +375,7 @@ namespace WaypointQueue
             _lastPsiLabelUpdateByWpId.Remove(wp.Id);
             _conductorPassStateByWpId.Remove(wp.Id);
             _trainPassStateByWpId.Remove(wp.Id);
+            _turntableRunnersByWpId.Remove(wp.Id);
             if (wp.CurrentlyRefueling && wp.Locomotive != null)
             {
                 var ordersHelper = autoEngineerService.GetOrdersHelper(wp.Locomotive);
@@ -657,6 +693,22 @@ namespace WaypointQueue
                 return TryEndWaitingTrainPass(wp);
             }
 
+            if (wp.WaitMode == ManagedWaypoint.WaitType.MinCarCount)
+            {
+                int have = SmartSwitchingService.CountFreightAndPassengerCars(wp.Locomotive);
+                int need = Math.Max(1, wp.WaitMinCarCount);
+                if (have >= need)
+                {
+                    ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} reached {have}/{need} cars; done waiting");
+                    _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                    wp.FinishWaiting();
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    return true;
+                }
+                UpdateWaitStatusLabelThrottled(wp, $"Waiting for cars ({have}/{need})");
+                return false;
+            }
+
             if (TimeWeather.Now.TotalSeconds >= wp.WaitUntilGameTotalSeconds)
             {
                 ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
@@ -854,8 +906,240 @@ namespace WaypointQueue
                 || TryBeginWaitingRepaired(wp)
                 || TryBeginWaitingMowWork(wp)
                 || TryBeginWaitingBrakePipeCharged(wp)
+                || TryBeginWaitingMinCarCount(wp)
                 || TryBeginWaitingTrainPass(wp)
                 || TryBeginWaitingConductorTrainPass(wp));
+        }
+
+        private bool TryBeginWaitingMinCarCount(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.MinCarCount)
+                return false;
+
+            int have = SmartSwitchingService.CountFreightAndPassengerCars(wp.Locomotive);
+            int need = Math.Max(1, wp.WaitMinCarCount);
+            if (have >= need)
+                return false;
+
+            wp.StatusLabel = $"Waiting for cars ({have}/{need})";
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} waiting until train has {need} cars (currently {have})");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryResolveTurntableOrder(ManagedWaypoint wp)
+        {
+            if (!_turntableRunnersByWpId.TryGetValue(wp.Id, out TurntableRunner runner))
+            {
+                TurntableSite site = TurntableService.Find(wp.TurntableId);
+                if (site == null)
+                {
+                    throw new WaypointProcessingException("The selected turntable is not available", wp);
+                }
+
+                string refusal = TurntableRunner.CheckRefusal(wp.Locomotive, site);
+                if (refusal != null)
+                {
+                    throw new WaypointProcessingException(refusal, wp);
+                }
+
+                TurntablePitTrack goal = null;
+                if (wp.TurntableExitIndex.HasValue)
+                {
+                    goal = site.Tracks.FirstOrDefault(t => t.Index == wp.TurntableExitIndex.Value);
+                    if (goal == null)
+                    {
+                        throw new WaypointProcessingException($"Target track is no longer on {site.Name}", wp);
+                    }
+                }
+
+                runner = new TurntableRunner(
+                    wp.Locomotive,
+                    site,
+                    goal,
+                    wp.TurntableTenderFirst,
+                    autoEngineerService,
+                    wp.TurntableRunState,
+                    saved =>
+                    {
+                        wp.TurntableRunState = saved;
+                        WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    });
+
+                _turntableRunnersByWpId[wp.Id] = runner;
+                runner.Begin();
+            }
+
+            if (runner.Problem == null && !runner.Done)
+            {
+                runner.Tick();
+            }
+
+            if (runner.Problem != null)
+            {
+                _turntableRunnersByWpId.Remove(wp.Id);
+                throw new WaypointProcessingException(runner.Problem, wp);
+            }
+
+            if (runner.Done)
+            {
+                _turntableRunnersByWpId.Remove(wp.Id);
+                wp.HasCompletedTurntable = true;
+                wp.TurntableRunState = "";
+                wp.StatusLabel = "Turntable complete";
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(runner.Detail))
+            {
+                UpdateWaitStatusLabelThrottled(wp, $"Turntable: {runner.Detail}");
+            }
+            return false;
+        }
+
+        private bool TryStartRunAround(ManagedWaypoint wp, AutoEngineerOrdersHelper ordersHelper)
+        {
+            if (!IsTrainStopped(wp))
+            {
+                UpdateWaitStatusLabelThrottled(wp, "Stopping before run-around");
+                return true;
+            }
+
+            if (!SmartSwitchingService.PlanRunAround(
+                wp.Locomotive,
+                wp.RunAroundMode,
+                out ManagedWaypoint.RunAroundSide resolvedSide,
+                out List<Car> leaving,
+                out Car cutCar,
+                out Car farCar,
+                out Car.End farEnd,
+                out string problem))
+            {
+                throw new WaypointProcessingException($"Cannot run around: {problem}", wp);
+            }
+
+            wp.CoupleToCarId = null;
+            wp.CoupleToCar = null;
+            wp.RunAroundFarCarId = farCar.id;
+            wp.RunAroundFarCarEnd = farEnd;
+            wp.RunAroundResolvedSide = resolvedSide;
+            wp.CurrentlyRunningAround = true;
+            wp.StatusLabel = $"Cutting {leaving.Count} car{(leaving.Count == 1 ? "" : "s")} for run-around";
+
+            uncouplingService.PerformCut(leaving, wp);
+            RecordCutCarForWaypoint(wp, cutCar.id);
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            ModLocator.Loader.Log($"WQP Run-Around: {wp.Locomotive.Ident} cut {leaving.Count} car(s) ({resolvedSide}), targeting far end of {farCar.Ident} ({farEnd})");
+            return true;
+        }
+
+        private bool TryContinueRunAround(ManagedWaypoint wp, AutoEngineerOrdersHelper ordersHelper)
+        {
+            if (string.IsNullOrEmpty(wp.RunAroundFarCarId)
+                || !TrainController.Shared.TryGetCarForId(wp.RunAroundFarCarId, out Car farCar)
+                || farCar == null || farCar.IsInBardo)
+            {
+                wp.CurrentlyRunningAround = false;
+                throw new WaypointProcessingException("Run-around target car is no longer available", wp);
+            }
+
+            List<Car> coupled = [.. wp.Locomotive.EnumerateCoupled()];
+            if (coupled.Contains(farCar))
+            {
+                // Still on the original side? Wait one tick for cut lever separation.
+                if (SmartSwitchingService.SideOfCar(wp.Locomotive, farCar) == wp.RunAroundResolvedSide)
+                {
+                    return false;
+                }
+
+                // Successfully coupled to the opposite end! Connect air & release handbrakes.
+                foreach (Car c in coupled)
+                {
+                    if (wp.ConnectAirOnCouple) carService.ConnectAir(c);
+                    if (wp.ReleaseHandbrakesOnCouple) c.SetHandbrake(false);
+                }
+                wp.CoupleToCarId = null;
+                wp.CoupleToCar = null;
+                wp.CurrentlyRunningAround = false;
+                wp.HasCompletedRunAround = true;
+                wp.StatusLabel = "Run-around complete";
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                ModLocator.Loader.Log($"WQP Run-Around: {wp.Locomotive.Ident} coupled to far end of {farCar.Ident}; complete.");
+                return true;
+            }
+
+            // Cut has separated — send the engine around to the far end of the cut!
+            if (!wp.Locomotive.IsStopped(0.5f))
+            {
+                return false;
+            }
+
+            Car.End farEnd = wp.RunAroundFarCarEnd ?? SmartSwitchingService.OuterEnd([.. farCar.EnumerateCoupled()], farCar, wp.Locomotive);
+            if (!SmartSwitchingService.TryPlanCoupleToCarEnd(wp.Locomotive, farCar, farEnd, wp.RunAroundResolvedSide, out OrderWaypoint coupleOrder, out string problem))
+            {
+                throw new WaypointProcessingException($"Couldn't run around cars: {problem}. Cars are cut — couple back manually.", wp);
+            }
+
+            wp.CoupleToCarId = farCar.id;
+            wp.CoupleToCar = farCar;
+            wp.StatusLabel = $"Running around to {farCar.Ident}";
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            autoEngineerService.SendToWaypoint(ordersHelper, coupleOrder);
+            ModLocator.Loader.Log($"WQP Run-Around: {wp.Locomotive.Ident} heading around bypass to {farCar.Ident} ({farEnd})");
+            return false;
+        }
+
+        private bool TryStartCoupleBack(ManagedWaypoint wp, AutoEngineerOrdersHelper ordersHelper)
+        {
+            var locoState = WaypointQueue.State.ModStateManager.Shared?.GetLocoWaypointState(wp.LocomotiveId);
+            string targetCarId = wp.WillCoupleToWaypointCut
+                ? (!string.IsNullOrEmpty(wp.CoupleBackFromWaypointId) && locoState != null && locoState.CutCarIdByWaypointId.TryGetValue(wp.CoupleBackFromWaypointId, out string mapped) ? mapped : null)
+                : locoState?.LastLeftCarId;
+
+            if (string.IsNullOrEmpty(targetCarId)
+                || !TrainController.Shared.TryGetCarForId(targetCarId, out Car targetCar)
+                || targetCar == null || targetCar.IsInBardo)
+            {
+                throw new CouplingException(
+                    wp.WillCoupleToWaypointCut
+                        ? "The cars left by that earlier waypoint are no longer available"
+                        : "No left-behind cars recorded to couple back to",
+                    wp);
+            }
+
+            if (wp.Locomotive.EnumerateCoupled().Contains(targetCar))
+            {
+                wp.CurrentlyCouplingBack = true;
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return false;
+            }
+
+            if (!SmartSwitchingService.TryPlanCoupleToCut(wp.Locomotive, targetCar, out OrderWaypoint order, out Car chosenCar, out string problem))
+            {
+                throw new CouplingException(problem, wp);
+            }
+
+            wp.CurrentlyCouplingBack = true;
+            wp.CoupleToCarId = chosenCar.id;
+            wp.CoupleToCar = chosenCar;
+            wp.StopAtWaypoint = true;
+            wp.StatusLabel = $"Coupling back to {chosenCar.Ident}";
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            autoEngineerService.SendToWaypoint(ordersHelper, order);
+            ModLocator.Loader.Log($"WQP Couple Back: {wp.Locomotive.Ident} heading to couple back to {chosenCar.Ident}");
+            return true;
+        }
+
+        private static void RecordCutCarForWaypoint(ManagedWaypoint waypoint, string cutCarId)
+        {
+            if (waypoint == null || string.IsNullOrEmpty(cutCarId) || WaypointQueue.State.ModStateManager.Shared == null)
+                return;
+            var state = WaypointQueue.State.ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            state.LastLeftCarId = cutCarId;
+            state.CutCarIdByWaypointId[waypoint.Id] = cutCarId;
+            WaypointQueue.State.ModStateManager.Shared.SaveLocoWaypointState(waypoint.LocomotiveId, state);
         }
 
         private bool TryBeginWaitingTrainPass(ManagedWaypoint wp)
@@ -1399,6 +1683,10 @@ namespace WaypointQueue
             }
 
             uncouplingService.PerformCut(carsToCut, waypoint);
+            if (carsToCut.Count > 0)
+            {
+                RecordCutCarForWaypoint(waypoint, carsToCut.Last().id);
+            }
         }
 
         private void ResolveUncouplingOrders(ManagedWaypoint waypoint)
@@ -1422,7 +1710,12 @@ namespace WaypointQueue
 
             if (waypoint.WillUncoupleAllExceptLocomotives)
             {
+                Car sampleCutCar = waypoint.Locomotive.EnumerateCoupled().FirstOrDefault(SmartSwitchingService.IsFreightOrPassengerCar);
                 uncouplingService.UncoupleAllExceptLocomotives(waypoint);
+                if (sampleCutCar != null)
+                {
+                    RecordCutCarForWaypoint(waypoint, sampleCutCar.id);
+                }
                 return;
             }
 
@@ -1432,6 +1725,10 @@ namespace WaypointQueue
             }
 
             uncouplingService.PerformCut(carsToCut, waypoint);
+            if (carsToCut.Count > 0)
+            {
+                RecordCutCarForWaypoint(waypoint, carsToCut.Last().id);
+            }
         }
 
         internal void ApplyTimetableSymbolIfRequested(ManagedWaypoint waypoint)

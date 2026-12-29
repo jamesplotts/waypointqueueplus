@@ -465,6 +465,11 @@ namespace WaypointQueue.UI
                     PresentAddIndustryTrackModal(selectedLocomotive));
                 AddOpt(new("Add refuel stop...", "Append a coal, water, or diesel refuel stop without moving the camera"), () =>
                     PresentAddRefuelStopModal(selectedLocomotive));
+                if (TurntableService.GetSites().Count > 0)
+                {
+                    AddOpt(new("Add turntable...", "Turn the engine around, park in a roundhouse stall, or exit on a lead"), () =>
+                        PresentAddTurntableModal(selectedLocomotive));
+                }
                 AddOpt(new("Save queue as route...", "Save this queue as a reusable route"), () =>
                     PresentSaveQueueAsRouteModal(selectedLocomotive));
                 if (ModStateManager.Shared.Routes.Count > 0)
@@ -529,6 +534,12 @@ namespace WaypointQueue.UI
                 row.Spacer(4f);
                 row.AddButtonCompact("+ Refuel", () => PresentAddRefuelStopModal(selectedLocomotive))
                     .Tooltip("Add refuel stop", "Append a nearby water, coal, or diesel loader without moving the camera.");
+                if (TurntableService.GetSites().Count > 0)
+                {
+                    row.Spacer(4f);
+                    row.AddButtonCompact("+ Turn", () => PresentAddTurntableModal(selectedLocomotive))
+                        .Tooltip("Add turntable move", "Turn the engine around 180°, park in a stall, or exit on a lead.");
+                }
                 row.Spacer();
                 if (hasWaypoints)
                 {
@@ -658,6 +669,20 @@ namespace WaypointQueue.UI
                     BuildRouteSummarySection(waypoint, builder);
                 }
 
+                if (waypoint.IsTurntableOrder)
+                {
+                    BuildTurntableOrderSection(waypoint, builder, onWaypointChange);
+                    if (waypoint.WillWait || waypoint.CurrentlyWaiting)
+                    {
+                        BuildWaitingSection(waypoint, builder, onWaypointChange);
+                    }
+                    if (!string.IsNullOrEmpty(waypoint.Notes))
+                    {
+                        builder.AddField("Notes", builder.AddLabel(waypoint.Notes));
+                    }
+                    return;
+                }
+
                 bool showAll = ModLocator.Settings.ShowAllWaypointFields;
 
                 if (showAll)
@@ -764,7 +789,12 @@ namespace WaypointQueue.UI
                     BuildCouplingSearchField(waypoint, builder, onWaypointChange);
                 }
 
-                if ((waypoint.WillSeekNearestCoupling || waypoint.WillSeekSpecificCarCoupling) && !waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
+                if (!waypoint.IsCoupling && waypoint.WillCoupleToWaypointCut)
+                {
+                    BuildCoupleFromWaypointField(waypoint, waypointOwnerId, index, isRouteWindow, builder, onWaypointChange);
+                }
+
+                if ((waypoint.WillSeekNearestCoupling || waypoint.WillSeekSpecificCarCoupling || waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
                 {
                     BuildCouplingFieldSection(waypoint, builder, onWaypointChange);
                 }
@@ -782,6 +812,21 @@ namespace WaypointQueue.UI
                     {
                         BuildPostCouplingCutSection(waypoint, builder, onWaypointChange);
                     }
+                }
+
+                if (waypoint.SmartDeadEndEntrance && !waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
+                {
+                    var deadEndField = builder.AddField("Smart dead-end", builder.AddToggle(() => waypoint.SmartDeadEndEntrance, val =>
+                    {
+                        waypoint.SmartDeadEndEntrance = val;
+                        onWaypointChange(waypoint);
+                    }));
+                    AddLabelOnlyTooltip(deadEndField, "Smart dead-end entrance", "Pushes cars into a dead-end spur so the locomotive stays at the open end and never boxes itself in.");
+                }
+
+                if (waypoint.RunAroundMode != ManagedWaypoint.RunAroundSide.None && !waypoint.CurrentlyWaiting)
+                {
+                    BuildRunAroundSection(waypoint, builder, onWaypointChange);
                 }
 
                 bool canShowRefuel = waypoint.CanRefuelNearby && !waypoint.CurrentlyWaiting && waypoint.StopAtWaypoint && !waypoint.HasAnyCouplingOrders && !waypoint.MoveTrainPastWaypoint;
@@ -949,6 +994,22 @@ namespace WaypointQueue.UI
                     {
                         waypoint.MoveTrainPastWaypoint = true;
                         waypoint.WillRefuel = false;
+                        onWaypointChange(waypoint);
+                    });
+                }
+                if (!waypoint.SmartDeadEndEntrance && !waypoint.IsCoupling)
+                {
+                    AddMore(new("Smart dead-end entrance", "Push cars into a dead-end spur so the engine stays at the open end"), () =>
+                    {
+                        waypoint.SmartDeadEndEntrance = true;
+                        onWaypointChange(waypoint);
+                    });
+                }
+                if (waypoint.RunAroundMode == ManagedWaypoint.RunAroundSide.None && waypoint.StopAtWaypoint)
+                {
+                    AddMore(new("Run around cars", "Cut cars, run the engine around via a bypass siding, and couple to the far end"), () =>
+                    {
+                        waypoint.RunAroundMode = ManagedWaypoint.RunAroundSide.Auto;
                         onWaypointChange(waypoint);
                     });
                 }
@@ -2106,7 +2167,14 @@ namespace WaypointQueue.UI
 
         private UIPanelBuilder BuildCouplingModeField(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
-            var couplingModeField = builder.AddField($"Then couple", builder.AddDropdown(["None", "To nearest car", "To a specific car"], (int)waypoint.CouplingSearchMode, (int value) =>
+            List<string> modeLabels = [
+                "None",
+                "To nearest car",
+                "To a specific car",
+                "Couple back to last cut",
+                "Couple to cut from waypoint"
+            ];
+            var couplingModeField = builder.AddField($"Then couple", builder.AddDropdown(modeLabels, (int)waypoint.CouplingSearchMode, (int value) =>
                 {
                     var selectedMode = (ManagedWaypoint.CoupleSearchMode)value;
                     waypoint.CouplingSearchMode = selectedMode;
@@ -2118,11 +2186,106 @@ namespace WaypointQueue.UI
                 }));
 
             string tooltipTitle = "Coupling mode";
-            string coupleNearestTooltipBody = "To nearest car - Couple to the nearest car to the waypoint. You can choose to only search straight ahead or in a radius. The search distance is configurable in mod settings.";
-            string specificCarTooltipBody = "To a specific car - Allows you to choose a specific car to couple to after arriving at the waypoint.";
+            string body = "To nearest car - Couple to the nearest car to the waypoint.\n\n"
+                + "To a specific car - Search or click a specific car to couple to.\n\n"
+                + "Couple back to last cut - Return to whichever cars this train last uncoupled.\n\n"
+                + "Couple to cut from waypoint - Return to the exact cars left behind by a chosen earlier waypoint (survives saved routes).";
 
-            AddLabelOnlyTooltip(couplingModeField, tooltipTitle, $"{coupleNearestTooltipBody}\n\n{specificCarTooltipBody}");
+            AddLabelOnlyTooltip(couplingModeField, tooltipTitle, body);
             return builder;
+        }
+
+        private void BuildCoupleFromWaypointField(ManagedWaypoint waypoint, string ownerId, int currentIndex, bool isRouteWindow, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            List<ManagedWaypoint> allWaypoints = isRouteWindow
+                ? (RouteRegistry.GetById(ownerId)?.Waypoints ?? [])
+                : ModStateManager.Shared.GetLocoWaypointState(ownerId).Waypoints;
+
+            List<string> labels = [];
+            List<string> ids = [];
+            for (int i = 0; i < currentIndex && i < allWaypoints.Count; i++)
+            {
+                ManagedWaypoint earlier = allWaypoints[i];
+                if (earlier.HasAnyCutOrders || earlier.RunAroundMode != ManagedWaypoint.RunAroundSide.None)
+                {
+                    string desc = !string.IsNullOrEmpty(earlier.Name) ? earlier.Name : WaypointDescriber.Describe(earlier);
+                    labels.Add($"Waypoint {i + 1}: {desc}");
+                    ids.Add(earlier.Id);
+                }
+            }
+
+            if (ids.Count == 0)
+            {
+                builder.AddField("Cut from", builder.AddLabel("<color=#e0a040>No earlier uncoupling waypoint</color>"));
+                return;
+            }
+
+            int selectedIdx = ids.IndexOf(waypoint.CoupleBackFromWaypointId ?? "");
+            if (selectedIdx < 0)
+            {
+                selectedIdx = 0;
+                waypoint.CoupleBackFromWaypointId = ids[0];
+            }
+
+            builder.AddField("Cut from", builder.AddDropdown(labels, selectedIdx, idx =>
+            {
+                waypoint.CoupleBackFromWaypointId = ids[idx];
+                onWaypointChange(waypoint);
+            }));
+        }
+
+        private void BuildRunAroundSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            List<string> sideLabels = ["Off", "Auto (either side)", "Cars in front", "Cars behind"];
+            var field = builder.AddField("Run around", builder.AddDropdown(sideLabels, (int)waypoint.RunAroundMode, val =>
+            {
+                waypoint.RunAroundMode = (ManagedWaypoint.RunAroundSide)val;
+                onWaypointChange(waypoint);
+            }).Width(200f));
+            AddLabelOnlyTooltip(field, "Run around cars", "Pre-checks for a bypass siding or loop with switch clearance before cutting; cuts the cars, runs the engine around, and couples to the far end.");
+        }
+
+        private void BuildTurntableOrderSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            TurntableSite site = TurntableService.Find(waypoint.TurntableId);
+            if (site == null)
+            {
+                builder.AddField("Turntable", builder.AddLabel("<color=#e0a040>Turntable not found on this map</color>"));
+                return;
+            }
+
+            builder.AddField("Turntable", builder.AddLabel(site.Name));
+
+            List<string> exitLabels = ["Turn around (180°)"];
+            List<int?> exitIndices = [null];
+            HashSet<Car> own = waypoint.Locomotive != null ? [.. waypoint.Locomotive.EnumerateCoupled()] : [];
+            foreach (TurntablePitTrack track in site.Tracks)
+            {
+                string occ = track.Stall && TurntableService.IsOccupied(track, own) ? " [Occupied]" : "";
+                exitLabels.Add($"{track.Label}{occ}");
+                exitIndices.Add(track.Index);
+            }
+
+            int chosenIdx = exitIndices.FindIndex(e => e == waypoint.TurntableExitIndex);
+            if (chosenIdx < 0) chosenIdx = 0;
+
+            builder.AddField("Action", builder.AddDropdown(exitLabels, chosenIdx, idx =>
+            {
+                waypoint.TurntableExitIndex = exitIndices[idx];
+                if (!waypoint.TurntableExitIndex.HasValue)
+                    waypoint.TurntableTenderFirst = false;
+                onWaypointChange(waypoint);
+            }).Width(210f));
+
+            if (waypoint.TurntableExitIndex.HasValue)
+            {
+                List<string> facingLabels = ["Front first", TurntableService.BackFirstLabel(waypoint.Locomotive)];
+                builder.AddField("Exit facing", builder.AddDropdown(facingLabels, waypoint.TurntableTenderFirst ? 1 : 0, idx =>
+                {
+                    waypoint.TurntableTenderFirst = idx == 1;
+                    onWaypointChange(waypoint);
+                }).Width(160f));
+            }
         }
 
         private UIPanelBuilder BuildCouplingSearchField(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
@@ -2343,6 +2506,11 @@ namespace WaypointQueue.UI
                         float psi = _carService?.GetMinimumBrakePipePsi(waypoint.Locomotive) ?? 0f;
                         label = $"brake pipe {psi:0} / {waypoint.WaitBrakePipePsi} psi";
                     }
+                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.MinCarCount)
+                    {
+                        int have = SmartSwitchingService.CountFreightAndPassengerCars(waypoint.Locomotive);
+                        label = $"train has {have} / {Math.Max(1, waypoint.WaitMinCarCount)} cars";
+                    }
                     else if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
                     {
                         string status = waypoint.StatusLabel ?? "";
@@ -2394,6 +2562,7 @@ namespace WaypointQueue.UI
                     ("Until repaired", ManagedWaypoint.WaitType.CarsRepaired),
                     ("Until MoW work done", ManagedWaypoint.WaitType.MowWorkDone),
                     ("Until brake pipe charged", ManagedWaypoint.WaitType.BrakePipeCharged),
+                    ("Until train has N cars", ManagedWaypoint.WaitType.MinCarCount),
                     ("Until train passes (meet / overtake)", ManagedWaypoint.WaitType.TrainPass),
                 ];
                 if (ConductorBridge.IsConductorLoaded)
@@ -2463,6 +2632,26 @@ namespace WaypointQueue.UI
                         onWaypointChange(waypoint);
                     }).Disable(waypoint.WaitBrakePipePsi >= 85).Width(24f);
                 }));
+            }
+
+            if (waypoint.WaitMode == ManagedWaypoint.WaitType.MinCarCount)
+            {
+                int currentCars = SmartSwitchingService.CountFreightAndPassengerCars(waypoint.Locomotive);
+                var minCarsField = builder.AddField("Target cars", builder.HStack(field =>
+                {
+                    field.AddLabel($"{Math.Max(1, waypoint.WaitMinCarCount)} car{(waypoint.WaitMinCarCount == 1 ? "" : "s")} (now {currentCars})").Width(140f);
+                    field.AddButtonCompact("-", () =>
+                    {
+                        waypoint.WaitMinCarCount = Mathf.Max(1, waypoint.WaitMinCarCount - GetOffsetAmount());
+                        onWaypointChange(waypoint);
+                    }).Disable(waypoint.WaitMinCarCount <= 1).Width(24f);
+                    field.AddButtonCompact("+", () =>
+                    {
+                        waypoint.WaitMinCarCount = Mathf.Min(60, waypoint.WaitMinCarCount + GetOffsetAmount());
+                        onWaypointChange(waypoint);
+                    }).Disable(waypoint.WaitMinCarCount >= 60).Width(24f);
+                }));
+                AddLabelOnlyTooltip(minCarsField, "Wait until train has N cars", "Holds the train here while other locomotives add cars until at least this many freight/passenger cars are coupled.");
             }
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
@@ -3211,6 +3400,85 @@ namespace WaypointQueue.UI
                     });
                 });
             }, false, 440);
+        }
+
+        private void PresentAddTurntableModal(BaseLocomotive loco)
+        {
+            List<TurntableSite> sites = TurntableService.GetSitesNearestFirst(loco);
+            if (sites.Count == 0)
+            {
+                Toast.Present("No unlocked turntables available on this map.");
+                return;
+            }
+
+            Vector3 locoPos = loco.LocationF.GetPosition();
+            List<string> siteLabels = sites
+                .Select(s => $"{s.Name} ({RouteAdvisorService.FormatDistance(Vector3.Distance(locoPos, s.Turntable.Position))})")
+                .ToList();
+            int siteIdx = 0;
+            int exitChoiceIdx = 0;
+            bool tenderFirst = false;
+
+            HashSet<Car> own = [.. loco.EnumerateCoupled()];
+            string backFirstLabel = TurntableService.BackFirstLabel(loco);
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel($"Add turntable — {loco.Ident}", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(8f);
+
+                TurntableSite site = sites[siteIdx];
+                List<string> exitLabels = ["Turn around (180°)"];
+                List<int?> exitIndices = [null];
+                foreach (TurntablePitTrack track in site.Tracks)
+                {
+                    string occ = track.Stall && TurntableService.IsOccupied(track, own) ? " [Occupied]" : "";
+                    exitLabels.Add($"{track.Label}{occ}");
+                    exitIndices.Add(track.Index);
+                }
+                if (exitChoiceIdx >= exitLabels.Count) exitChoiceIdx = 0;
+
+                builder.AddField("Turntable", builder.AddDropdown(siteLabels, siteIdx, i =>
+                {
+                    siteIdx = i;
+                    exitChoiceIdx = 0;
+                    builder.Rebuild();
+                }));
+
+                builder.AddField("Action", builder.AddDropdown(exitLabels, exitChoiceIdx, i =>
+                {
+                    exitChoiceIdx = i;
+                    if (!exitIndices[exitChoiceIdx].HasValue) tenderFirst = false;
+                    builder.Rebuild();
+                }));
+
+                if (exitIndices[exitChoiceIdx].HasValue)
+                {
+                    builder.AddField("Exit facing", builder.AddDropdown(["Front first", backFirstLabel], tenderFirst ? 1 : 0, i =>
+                    {
+                        tenderFirst = i == 1;
+                    }));
+                }
+
+                builder.AddLabel("<size=82%><color=#9a9a9a>Engine + tender only: add an uncouple step beforehand if hauling cars.</color></size>");
+                builder.Spacer(12f);
+
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Add Turntable", () =>
+                    {
+                        TurntableSite chosenSite = sites[siteIdx];
+                        int? chosenExit = exitChoiceIdx >= 0 && exitChoiceIdx < exitIndices.Count ? exitIndices[exitChoiceIdx] : null;
+                        WaypointQueueController.Shared.AddTurntableWaypoint(loco, chosenSite, chosenExit, tenderFirst);
+                        dismiss();
+                    });
+                });
+            }, false, 480);
         }
 
         private void PresentAddRefuelStopModal(BaseLocomotive loco)

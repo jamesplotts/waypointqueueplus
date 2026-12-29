@@ -34,6 +34,17 @@ namespace WaypointQueue
 
         private static string DescribeUnsafe(ManagedWaypoint waypoint)
         {
+            if (waypoint.IsTurntableOrder)
+            {
+                TurntableSite site = TurntableService.Find(waypoint.TurntableId);
+                string siteName = site?.Name ?? "turntable";
+                if (!waypoint.TurntableExitIndex.HasValue)
+                    return $"Turn around at {siteName}";
+                string exitLabel = TurntableService.ExitLabel(site, waypoint.TurntableExitIndex);
+                string facing = waypoint.TurntableTenderFirst ? $" ({TurntableService.BackFirstLabel(waypoint.Locomotive).ToLowerInvariant()})" : "";
+                return $"Turntable: {exitLabel}{facing} at {siteName}";
+            }
+
             var steps = new List<string>();
 
             string couple = DescribeCoupling(waypoint);
@@ -43,6 +54,12 @@ namespace WaypointQueue
             string uncouple = DescribeUncoupling(waypoint);
             if (uncouple != null)
                 steps.Add(uncouple);
+
+            if (waypoint.RunAroundMode != RunAroundSide.None)
+            {
+                string sideStr = waypoint.RunAroundMode == RunAroundSide.Auto ? "" : $" ({waypoint.RunAroundMode.ToString().ToLowerInvariant()})";
+                steps.Add($"run around cars{sideStr}");
+            }
 
             if (waypoint.WillRefuel && !string.IsNullOrEmpty(waypoint.RefuelLoadId))
             {
@@ -86,6 +103,10 @@ namespace WaypointQueue
                 return "couple with " + CarName(waypoint.CouplingSearchResultCar, null);
             if (waypoint.WillSeekNearestCoupling)
                 return "couple with the nearest car";
+            if (waypoint.WillCoupleBack)
+                return "couple back to last cut";
+            if (waypoint.WillCoupleToWaypointCut)
+                return "couple to earlier cut";
             return null;
         }
 
@@ -154,6 +175,9 @@ namespace WaypointQueue
                         && TrainController.Shared.TryGetCarForId(waypoint.WaitForTrainLocoId, out Car trainCar))
                         return $"wait for {trainCar.Ident} to pass";
                     return "wait for train to pass";
+                case WaitType.MinCarCount:
+                    int n = Math.Max(1, waypoint.WaitMinCarCount);
+                    return $"wait for {n} car{(n == 1 ? "" : "s")}";
                 case WaitType.BrakePipeCharged:
                     return $"charge air to {waypoint.WaitBrakePipePsi} psi";
                 case WaitType.ConductorTrainPass:

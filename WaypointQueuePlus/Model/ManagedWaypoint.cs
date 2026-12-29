@@ -87,7 +87,16 @@ namespace WaypointQueue
             UntilMorning,
             UntilTomorrow,
             MowWorkDone,
-            TrainPass
+            TrainPass,
+            MinCarCount
+        }
+
+        public enum RunAroundSide
+        {
+            None,
+            Auto,
+            Front,
+            Rear
         }
 
         public enum MowWorkCarAction
@@ -112,7 +121,9 @@ namespace WaypointQueue
         {
             None,
             Nearest,
-            SpecificCar
+            SpecificCar,
+            CoupleBack,
+            CoupleToWaypointCut
         }
 
         public enum UncoupleMode
@@ -377,6 +388,10 @@ namespace WaypointQueue
         public bool WillSeekNearestCoupling { get { return CouplingSearchMode == CoupleSearchMode.Nearest; } }
         [JsonIgnore]
         public bool WillSeekSpecificCarCoupling { get { return CouplingSearchMode == CoupleSearchMode.SpecificCar; } }
+        [JsonIgnore]
+        public bool WillCoupleBack { get { return CouplingSearchMode == CoupleSearchMode.CoupleBack; } }
+        [JsonIgnore]
+        public bool WillCoupleToWaypointCut { get { return CouplingSearchMode == CoupleSearchMode.CoupleToWaypointCut; } }
 
         [JsonIgnore]
         public bool WillPostCoupleCutPickup => HasAnyCouplingOrders && PostCouplingCutMode == PostCoupleCutType.Pickup;
@@ -385,9 +400,11 @@ namespace WaypointQueue
 
         public bool CurrentlyCouplingNearby { get; set; }
         public bool CurrentlyCouplingSpecificCar { get; set; }
+        public bool CurrentlyCouplingBack { get; set; }
+        public string CoupleBackFromWaypointId { get; set; } = string.Empty;
 
         [JsonIgnore]
-        public bool HasAnyCouplingOrders { get { return IsCoupling || WillSeekNearestCoupling || WillSeekSpecificCarCoupling; } }
+        public bool HasAnyCouplingOrders { get { return IsCoupling || WillSeekNearestCoupling || WillSeekSpecificCarCoupling || WillCoupleBack || WillCoupleToWaypointCut; } }
         [JsonIgnore]
         public bool HasAnyUncouplingOrders { get { return UncouplingMode != UncoupleMode.None; } }
         [JsonIgnore]
@@ -458,11 +475,29 @@ namespace WaypointQueue
         public int WaitBrakePipePsi { get; set; } = 65;
         public string WaitForConductorLocoId { get; set; } = string.Empty;
         public string WaitForTrainLocoId { get; set; } = string.Empty;
+        public int WaitMinCarCount { get; set; } = 1;
         public bool StartConductorOnComplete { get; set; }
         public MowWorkCarAction MowAction { get; set; } = MowWorkCarAction.None;
         public int MowMaintainToClass { get; set; } = 0;
         public bool MowContinueIfOutOfMaterials { get; set; } = false;
         public bool HasAppliedMowAction { get; set; }
+
+        // Smart switching & Turntable orders
+        public bool SmartDeadEndEntrance { get; set; }
+        public RunAroundSide RunAroundMode { get; set; } = RunAroundSide.None;
+        public bool CurrentlyRunningAround { get; set; }
+        public bool HasCompletedRunAround { get; set; }
+        public string RunAroundFarCarId { get; set; } = string.Empty;
+        public Car.End? RunAroundFarCarEnd { get; set; }
+        public RunAroundSide RunAroundResolvedSide { get; set; } = RunAroundSide.None;
+
+        public string TurntableId { get; set; } = string.Empty;
+        public int? TurntableExitIndex { get; set; }
+        public bool TurntableTenderFirst { get; set; }
+        public string TurntableRunState { get; set; } = string.Empty;
+        public bool HasCompletedTurntable { get; set; }
+        [JsonIgnore]
+        public bool IsTurntableOrder => !string.IsNullOrEmpty(TurntableId);
 
         public bool MoveTrainPastWaypoint { get; set; }
         public bool HasMovedPastWaypoint { get; set; }
@@ -718,10 +753,23 @@ namespace WaypointQueue
             RefuelLocoIdsQueue = [];
             CurrentlyCouplingNearby = false;
             CurrentlyCouplingSpecificCar = false;
+            CurrentlyCouplingBack = false;
             CurrentlyWaitingBeforeCutting = false;
             HasResolvedBrakeSystemOnCouple = false;
             HasMovedPastWaypoint = false;
             HasAppliedMowAction = false;
+            CurrentlyRunningAround = false;
+            HasCompletedRunAround = false;
+            RunAroundFarCarId = "";
+            RunAroundFarCarEnd = null;
+            RunAroundResolvedSide = RunAroundSide.None;
+            TurntableRunState = "";
+            HasCompletedTurntable = false;
+            if (_couplingSearchMode != CoupleSearchMode.None)
+            {
+                CoupleToCarId = null;
+                CoupleToCar = null;
+            }
             Errors = [];
 
             if (!string.IsNullOrEmpty(MarkLocationString))
@@ -852,6 +900,8 @@ namespace WaypointQueue
                    UncouplingMode == other.UncouplingMode &&
                    CurrentlyCouplingNearby == other.CurrentlyCouplingNearby &&
                    CurrentlyCouplingSpecificCar == other.CurrentlyCouplingSpecificCar &&
+                   CurrentlyCouplingBack == other.CurrentlyCouplingBack &&
+                   (CoupleBackFromWaypointId ?? "") == (other.CoupleBackFromWaypointId ?? "") &&
                    OnlySeekNearbyOnTrackAhead == other.OnlySeekNearbyOnTrackAhead &&
                    CouplingSearchText == other.CouplingSearchText &&
                    UncouplingSearchText == other.UncouplingSearchText &&
@@ -863,11 +913,24 @@ namespace WaypointQueue
                    WaitBrakePipePsi == other.WaitBrakePipePsi &&
                    WaitForConductorLocoId == other.WaitForConductorLocoId &&
                    (WaitForTrainLocoId ?? "") == (other.WaitForTrainLocoId ?? "") &&
+                   WaitMinCarCount == other.WaitMinCarCount &&
                    StartConductorOnComplete == other.StartConductorOnComplete &&
                    MowAction == other.MowAction &&
                    MowMaintainToClass == other.MowMaintainToClass &&
                    MowContinueIfOutOfMaterials == other.MowContinueIfOutOfMaterials &&
                    HasAppliedMowAction == other.HasAppliedMowAction &&
+                   SmartDeadEndEntrance == other.SmartDeadEndEntrance &&
+                   RunAroundMode == other.RunAroundMode &&
+                   CurrentlyRunningAround == other.CurrentlyRunningAround &&
+                   HasCompletedRunAround == other.HasCompletedRunAround &&
+                   (RunAroundFarCarId ?? "") == (other.RunAroundFarCarId ?? "") &&
+                   RunAroundFarCarEnd == other.RunAroundFarCarEnd &&
+                   RunAroundResolvedSide == other.RunAroundResolvedSide &&
+                   (TurntableId ?? "") == (other.TurntableId ?? "") &&
+                   TurntableExitIndex == other.TurntableExitIndex &&
+                   TurntableTenderFirst == other.TurntableTenderFirst &&
+                   (TurntableRunState ?? "") == (other.TurntableRunState ?? "") &&
+                   HasCompletedTurntable == other.HasCompletedTurntable &&
                    MoveTrainPastWaypoint == other.MoveTrainPastWaypoint &&
                    HasMovedPastWaypoint == other.HasMovedPastWaypoint &&
                    CurrentlyWaitingBeforeCutting == other.CurrentlyWaitingBeforeCutting &&
@@ -965,6 +1028,8 @@ namespace WaypointQueue
                 [ValueKeys.UncouplingMode] = Value.Int((int)_uncouplingMode),
                 [ValueKeys.CurrentlyCouplingNearby] = Value.Bool(CurrentlyCouplingNearby),
                 [ValueKeys.CurrentlyCouplingSpecificCar] = Value.Bool(CurrentlyCouplingSpecificCar),
+                [ValueKeys.CurrentlyCouplingBack] = Value.Bool(CurrentlyCouplingBack),
+                [ValueKeys.CoupleBackFromWaypointId] = Value.String(CoupleBackFromWaypointId ?? ""),
                 [ValueKeys.OnlySeekNearbyOnTrackAhead] = Value.Bool(OnlySeekNearbyOnTrackAhead),
                 [ValueKeys.CouplingSearchText] = Value.String(CouplingSearchText),
                 [ValueKeys.CouplingSearchResultCarId] = Value.String(CouplingSearchResultCarId),
@@ -977,11 +1042,22 @@ namespace WaypointQueue
                 [ValueKeys.WaitBrakePipePsi] = Value.Int(WaitBrakePipePsi),
                 [ValueKeys.WaitForConductorLocoId] = Value.String(WaitForConductorLocoId ?? ""),
                 [ValueKeys.WaitForTrainLocoId] = Value.String(WaitForTrainLocoId ?? ""),
+                [ValueKeys.WaitMinCarCount] = Value.Int(WaitMinCarCount),
                 [ValueKeys.StartConductorOnComplete] = Value.Bool(StartConductorOnComplete),
                 [ValueKeys.MowAction] = Value.Int((int)MowAction),
                 [ValueKeys.MowMaintainToClass] = Value.Int(MowMaintainToClass),
                 [ValueKeys.MowContinueIfOutOfMaterials] = Value.Bool(MowContinueIfOutOfMaterials),
                 [ValueKeys.HasAppliedMowAction] = Value.Bool(HasAppliedMowAction),
+                [ValueKeys.SmartDeadEndEntrance] = Value.Bool(SmartDeadEndEntrance),
+                [ValueKeys.RunAroundMode] = Value.Int((int)RunAroundMode),
+                [ValueKeys.CurrentlyRunningAround] = Value.Bool(CurrentlyRunningAround),
+                [ValueKeys.HasCompletedRunAround] = Value.Bool(HasCompletedRunAround),
+                [ValueKeys.RunAroundFarCarId] = Value.String(RunAroundFarCarId ?? ""),
+                [ValueKeys.RunAroundResolvedSide] = Value.Int((int)RunAroundResolvedSide),
+                [ValueKeys.TurntableId] = Value.String(TurntableId ?? ""),
+                [ValueKeys.TurntableTenderFirst] = Value.Bool(TurntableTenderFirst),
+                [ValueKeys.TurntableRunState] = Value.String(TurntableRunState ?? ""),
+                [ValueKeys.HasCompletedTurntable] = Value.Bool(HasCompletedTurntable),
                 [ValueKeys.ExcludeMatchingCarsFromCut] = Value.Bool(ExcludeMatchingCarsFromCut),
                 [ValueKeys.MoveTrainPastWaypoint] = Value.Bool(MoveTrainPastWaypoint),
                 [ValueKeys.HasMovedPastWaypoint] = Value.Bool(HasMovedPastWaypoint),
@@ -1003,6 +1079,16 @@ namespace WaypointQueue
             if (LocomotiveFrontEnd.HasValue)
             {
                 dictionary.Add(ValueKeys.LocomotiveFrontEnd, Value.Int((int)LocomotiveFrontEnd.Value));
+            }
+
+            if (RunAroundFarCarEnd.HasValue)
+            {
+                dictionary.Add(ValueKeys.RunAroundFarCarEnd, Value.Int((int)RunAroundFarCarEnd.Value));
+            }
+
+            if (TurntableExitIndex.HasValue)
+            {
+                dictionary.Add(ValueKeys.TurntableExitIndex, Value.Int(TurntableExitIndex.Value));
             }
 
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
@@ -1211,6 +1297,37 @@ namespace WaypointQueue
                 waypoint.HasMovedPastWaypoint = hasMovedPastVal.BoolValue;
             }
 
+            if (dict.TryGetValue(ValueKeys.CurrentlyCouplingBack, out Value currCplBackVal) && !currCplBackVal.IsNull)
+                waypoint.CurrentlyCouplingBack = currCplBackVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.CoupleBackFromWaypointId, out Value cplBackFromVal) && !cplBackFromVal.IsNull)
+                waypoint.CoupleBackFromWaypointId = cplBackFromVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.WaitMinCarCount, out Value minCarVal) && !minCarVal.IsNull)
+                waypoint.WaitMinCarCount = Math.Max(1, minCarVal.IntValue);
+            if (dict.TryGetValue(ValueKeys.SmartDeadEndEntrance, out Value smartDeadVal) && !smartDeadVal.IsNull)
+                waypoint.SmartDeadEndEntrance = smartDeadVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.RunAroundMode, out Value raModeVal) && !raModeVal.IsNull)
+                waypoint.RunAroundMode = (RunAroundSide)raModeVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.CurrentlyRunningAround, out Value currRaVal) && !currRaVal.IsNull)
+                waypoint.CurrentlyRunningAround = currRaVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.HasCompletedRunAround, out Value doneRaVal) && !doneRaVal.IsNull)
+                waypoint.HasCompletedRunAround = doneRaVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.RunAroundFarCarId, out Value raFarIdVal) && !raFarIdVal.IsNull)
+                waypoint.RunAroundFarCarId = raFarIdVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.RunAroundFarCarEnd, out Value raFarEndVal) && !raFarEndVal.IsNull)
+                waypoint.RunAroundFarCarEnd = (Car.End?)raFarEndVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.RunAroundResolvedSide, out Value raSideVal) && !raSideVal.IsNull)
+                waypoint.RunAroundResolvedSide = (RunAroundSide)raSideVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.TurntableId, out Value ttIdVal) && !ttIdVal.IsNull)
+                waypoint.TurntableId = ttIdVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.TurntableExitIndex, out Value ttExitVal) && !ttExitVal.IsNull)
+                waypoint.TurntableExitIndex = ttExitVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.TurntableTenderFirst, out Value ttTenderVal) && !ttTenderVal.IsNull)
+                waypoint.TurntableTenderFirst = ttTenderVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.TurntableRunState, out Value ttStateVal) && !ttStateVal.IsNull)
+                waypoint.TurntableRunState = ttStateVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.HasCompletedTurntable, out Value ttDoneVal) && !ttDoneVal.IsNull)
+                waypoint.HasCompletedTurntable = ttDoneVal.BoolValue;
+
             return waypoint;
         }
 
@@ -1275,6 +1392,8 @@ namespace WaypointQueue
             internal static string UncouplingMode = "uncoupling_mode";
             internal static string CurrentlyCouplingNearby = "currently_coupling_nearby";
             internal static string CurrentlyCouplingSpecificCar = "currently_coupling_specific_car";
+            internal static string CurrentlyCouplingBack = "wqp_currently_coupling_back";
+            internal static string CoupleBackFromWaypointId = "wqp_couple_back_from_wp_id";
             internal static string OnlySeekNearbyOnTrackAhead = "only_seek_nearby_on_track_ahead";
             internal static string CouplingSearchText = "coupling_search_text";
             internal static string CouplingSearchResultCarId = "coupling_search_result_car_id";
@@ -1289,11 +1408,24 @@ namespace WaypointQueue
             internal static string WaitBrakePipePsi = "wqp_wait_brake_pipe_psi";
             internal static string WaitForConductorLocoId = "wqp_wait_conductor_loco_id";
             internal static string WaitForTrainLocoId = "wqp_wait_train_loco_id";
+            internal static string WaitMinCarCount = "wqp_wait_min_car_count";
             internal static string StartConductorOnComplete = "wqp_start_conductor_on_complete";
             internal static string MowAction = "wqp_mow_action";
             internal static string MowMaintainToClass = "wqp_mow_maintain_to_class";
             internal static string MowContinueIfOutOfMaterials = "wqp_mow_continue_if_out_of_materials";
             internal static string HasAppliedMowAction = "wqp_has_applied_mow_action";
+            internal static string SmartDeadEndEntrance = "wqp_smart_dead_end_entrance";
+            internal static string RunAroundMode = "wqp_run_around_mode";
+            internal static string CurrentlyRunningAround = "wqp_currently_running_around";
+            internal static string HasCompletedRunAround = "wqp_has_completed_run_around";
+            internal static string RunAroundFarCarId = "wqp_run_around_far_car_id";
+            internal static string RunAroundFarCarEnd = "wqp_run_around_far_car_end";
+            internal static string RunAroundResolvedSide = "wqp_run_around_resolved_side";
+            internal static string TurntableId = "wqp_turntable_id";
+            internal static string TurntableExitIndex = "wqp_turntable_exit_index";
+            internal static string TurntableTenderFirst = "wqp_turntable_tender_first";
+            internal static string TurntableRunState = "wqp_turntable_run_state";
+            internal static string HasCompletedTurntable = "wqp_has_completed_turntable";
             internal static string MoveTrainPastWaypoint = "move_train_past_waypoint";
             internal static string HasMovedPastWaypoint = "wqp_has_moved_past_waypoint";
             internal static string CurrentlyWaitingBeforeCutting = "currently_waiting_before_cutting";

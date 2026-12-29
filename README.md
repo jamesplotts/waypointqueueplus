@@ -54,6 +54,17 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.7.0 (2026-12-28)
+- **Smart Switching Pack:**
+  - **Automated Run-Around inside queues:** Add **Run around cars** (`Auto`, `Cars in front`, or `Cars behind`) via a waypoint's `⋯` `+ More` menu; pre-checks the track graph for a bypass siding or loop with clearance past both switches *before* cutting anything, cuts the cars, runs the locomotive around, couples to the far end, connects air, and releases handbrakes.
+  - **Smart Dead-End Entrance:** Automatically enabled for dead-end tracks added via **`+ Track`** (and toggleable on any waypoint via `+ More`); pushes cars into dead-end spurs so the locomotive stays on the open end instead of trapping itself.
+  - **Couple Back & Couple to Cut from Waypoint #N:** New coupling modes under **Then couple** remember the cars left behind by earlier uncoupling steps so later waypoints can return and re-couple cleanly — links automatically remap and survive saved routes and Copy/Paste.
+  - **Back-Off-to-Recouple Recovery:** Automatically backs off 6 m and re-couples when Auto Engineer replies *"Already positioned at waypoint."* against an adjacent uncoupled car.
+  - **Wait until train has N cars:** Hold a yard or work train until other locomotives add cars up to the target count (`1–60`), with live car-count status.
+- **Automated Turntable Orders:**
+  - Added **`+ Turn`** in the bottom quick-add bar (and **Add turntable…** in the header `⋯` menu) whenever unlocked turntables exist on the map (works on modded maps too).
+  - Supports **Turn around (180°)**, **Park on Stall N** (with `[Occupied]` indicator), and **Leave on Lead …** — **Front first** or **Tender/Rear first** — with automatic bridge alignment, centering retries, and save/load resume mid-turn.
+
 ### 0.6.0 (2026-12-28)
 - Added **Wait until train passes (meet / overtake)**: hold in a siding or yard until a chosen locomotive — or **any approaching/overtaking moving train** (AI, WQP, Conductor, or player-driven) — passes alongside and its entire consist (tail car included) clears by at least 120 m, with live distance and clearing progress.
 

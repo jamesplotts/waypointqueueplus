@@ -58,6 +58,9 @@ namespace WaypointQueue
         private readonly HashSet<string> _rerouteRetriedForOccupancy = [];
         private readonly Dictionary<string, float> _suppressRouteMessagesUntilByLocoId = [];
         private readonly Dictionary<string, float> _lapStartTimeByLocoId = [];
+        private readonly HashSet<string> _pendingBackOffRecoupleByLocoId = [];
+        private readonly HashSet<string> _awaitingBackOffFinishByLocoId = [];
+        private readonly HashSet<string> _backOffAttemptedWpIds = [];
 
         private sealed class QueueClipboardData
         {
@@ -116,6 +119,9 @@ namespace WaypointQueue
             _rerouteRetriedForOccupancy.Clear();
             _suppressRouteMessagesUntilByLocoId.Clear();
             _lapStartTimeByLocoId.Clear();
+            _pendingBackOffRecoupleByLocoId.Clear();
+            _awaitingBackOffFinishByLocoId.Clear();
+            _backOffAttemptedWpIds.Clear();
             _clipboard = null;
             _timeSinceLastRerouteByLocoId.Clear();
             _rerouteRequestLocoIdQueue.Clear();
@@ -202,6 +208,36 @@ namespace WaypointQueue
                     {
                         entry.UnresolvedWaypoint = null;
                         ModStateManager.Shared.SaveLocoWaypointState(entry.LocomotiveId, entry);
+                    }
+                    continue;
+                }
+
+                // Back-off-to-recouple recovery when AE reports "Already positioned at waypoint." against an adjacent uncoupled car.
+                if (_pendingBackOffRecoupleByLocoId.Remove(entry.LocomotiveId)
+                    && entry.UnresolvedWaypoint != null
+                    && entry.UnresolvedWaypoint.IsCoupling
+                    && entry.UnresolvedWaypoint.TryResolveCoupleToCar(out Car backOffTarget))
+                {
+                    if (SmartSwitchingService.TryPlanBackOff(entry.Locomotive, backOffTarget, out OrderWaypoint backOffOrder))
+                    {
+                        _awaitingBackOffFinishByLocoId.Add(entry.LocomotiveId);
+                        entry.UnresolvedWaypoint.StatusLabel = $"Backing off to couple {backOffTarget.Ident}";
+                        ModStateManager.Shared.SaveLocoWaypointState(entry.LocomotiveId, entry);
+                        _autoEngineerService.SendToWaypoint(ordersHelper, backOffOrder);
+                        ModLocator.Loader.Log($"WQP: {entry.Locomotive.Ident} stands against {backOffTarget.Ident}; backing off 6 m to re-couple");
+                        continue;
+                    }
+                }
+
+                if (_awaitingBackOffFinishByLocoId.Contains(entry.LocomotiveId))
+                {
+                    if (!_autoEngineerService.HasActiveWaypoint(ordersHelper) && entry.Locomotive.IsStopped(1f))
+                    {
+                        _awaitingBackOffFinishByLocoId.Remove(entry.LocomotiveId);
+                        if (entry.Waypoints.Count > 0)
+                        {
+                            SendToFirstWaypoint(entry, ordersHelper);
+                        }
                     }
                     continue;
                 }
@@ -418,14 +454,18 @@ namespace WaypointQueue
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(AutoEngineerPlanner), "SendMessageToRouteRequester")]
-        static bool SendMessageToRouteRequesterPrefix(AutoEngineerPlanner __instance, Network.Messages.AlertLevel alertLevel)
+        static bool SendMessageToRouteRequesterPrefix(AutoEngineerPlanner __instance, string message, Network.Messages.AlertLevel alertLevel)
         {
-            // Never silence planning errors (e.g. "Route to waypoint is blocked.").
+            BaseLocomotive loco = Traverse.Create(__instance).Field("_locomotive").GetValue<BaseLocomotive>();
             if (alertLevel == Network.Messages.AlertLevel.Error)
             {
+                if (loco != null && message != null && message.EndsWith("Already positioned at waypoint.")
+                    && Shared != null && Shared.TryQueueBackOffForRecouple(loco))
+                {
+                    return false;
+                }
                 return true;
             }
-            BaseLocomotive loco = Traverse.Create(__instance).Field("_locomotive").GetValue<BaseLocomotive>();
             if (loco != null
                 && Shared._suppressRouteMessagesUntilByLocoId.TryGetValue(loco.id, out float suppressUntil)
                 && Time.realtimeSinceStartup < suppressUntil)
@@ -435,10 +475,34 @@ namespace WaypointQueue
             return true;
         }
 
+        private bool TryQueueBackOffForRecouple(BaseLocomotive loco)
+        {
+            if (loco == null || ModStateManager.Shared == null)
+                return false;
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            ManagedWaypoint wp = state?.UnresolvedWaypoint;
+            if (wp == null || !wp.IsCoupling || !wp.TryResolveCoupleToCar(out Car target) || target == null)
+                return false;
+
+            if (loco.EnumerateCoupled().Contains(target))
+                return false;
+
+            if (!_backOffAttemptedWpIds.Add(wp.Id))
+                return false;
+
+            _pendingBackOffRecoupleByLocoId.Add(loco.id);
+            return true;
+        }
+
         private bool IsReadyToResolve(LocoWaypointState entry, AutoEngineerOrdersHelper ordersHelper)
         {
             try
             {
+                if (entry.UnresolvedWaypoint != null && entry.UnresolvedWaypoint.IsTurntableOrder && !entry.UnresolvedWaypoint.HasCompletedTurntable)
+                {
+                    return _autoEngineerService.IsInWaypointMode(ordersHelper);
+                }
                 bool readyToResolve = !_autoEngineerService.HasActiveWaypoint(ordersHelper) && _autoEngineerService.IsInWaypointMode(ordersHelper);
                 return readyToResolve || NeedsForceResolve(entry);
             }
@@ -597,6 +661,68 @@ namespace WaypointQueue
             RestartCoroutine();
         }
 
+        internal void AddTurntableWaypoint(BaseLocomotive loco, TurntableSite site, int? exitIndex, bool tenderFirst)
+        {
+            if (loco == null || site == null)
+                return;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            Location bridgeLoc = new Location(site.Bridge, site.Bridge.GetLength() * 0.5f, TrackSegment.End.A).Clamped();
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(bridgeLoc), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                TurntableId = site.Turntable.id,
+                TurntableExitIndex = exitIndex,
+                TurntableTenderFirst = exitIndex.HasValue && tenderFirst,
+                StopAtWaypoint = true,
+            };
+
+            state.Waypoints.Add(waypoint);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ModLocator.Loader.Log($"WQP: added turntable order ({site.Name} — {TurntableService.ExitLabel(site, exitIndex)}) for {loco.Ident}");
+            RestartCoroutine();
+        }
+
+        private static List<ManagedWaypoint> CopyWaypointsRemappingLinks(IEnumerable<ManagedWaypoint> source, BaseLocomotive loco)
+        {
+            List<ManagedWaypoint> copies = [];
+            Dictionary<string, string> idMap = [];
+            foreach (ManagedWaypoint orig in source)
+            {
+                if (orig.TryCopyForRoute(out ManagedWaypoint copy, loco: loco))
+                {
+                    idMap[orig.Id] = copy.Id;
+                    copies.Add(copy);
+                }
+            }
+            foreach (ManagedWaypoint copy in copies)
+            {
+                if (!string.IsNullOrEmpty(copy.CoupleBackFromWaypointId) && idMap.TryGetValue(copy.CoupleBackFromWaypointId, out string newId))
+                {
+                    copy.CoupleBackFromWaypointId = newId;
+                }
+            }
+            return copies;
+        }
+
         public void CopyQueueToClipboard(BaseLocomotive loco)
         {
             if (loco == null) return;
@@ -617,12 +743,10 @@ namespace WaypointQueue
                 SmartSignals = state.SmartSignals,
             };
 
-            foreach (ManagedWaypoint wp in state.Waypoints)
+            List<ManagedWaypoint> copied = CopyWaypointsRemappingLinks(state.Waypoints, loco: null);
+            foreach (ManagedWaypoint cleanCopy in copied)
             {
-                if (wp.TryCopyForRoute(out ManagedWaypoint cleanCopy, loco: null))
-                {
-                    clip.WaypointValues.Add(cleanCopy.ToPropertyValue());
-                }
+                clip.WaypointValues.Add(cleanCopy.ToPropertyValue());
             }
 
             _clipboard = clip;
@@ -647,16 +771,13 @@ namespace WaypointQueue
                 state.IsPaused = false;
             bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
 
-            int pasted = 0;
-            foreach (var val in _clipboard.WaypointValues)
-            {
-                ManagedWaypoint wp = ManagedWaypoint.FromPropertyValue(val);
-                if (wp != null && wp.TryCopyForRoute(out ManagedWaypoint copy, loco: loco))
-                {
-                    state.Waypoints.Add(copy);
-                    pasted++;
-                }
-            }
+            List<ManagedWaypoint> rawClipboard = _clipboard.WaypointValues
+                .Select(ManagedWaypoint.FromPropertyValue)
+                .Where(w => w != null)
+                .ToList();
+            List<ManagedWaypoint> pastedCopies = CopyWaypointsRemappingLinks(rawClipboard, loco: loco);
+            state.Waypoints.AddRange(pastedCopies);
+            int pasted = pastedCopies.Count;
 
             if (pasted == 0)
                 return;
@@ -733,19 +854,9 @@ namespace WaypointQueue
                 state.IsPaused = false;
             }
 
-            int validWaypointsAdded = 0;
-            foreach (var rw in route.Waypoints)
-            {
-                if (rw.TryCopyForRoute(out ManagedWaypoint copy, loco: loco))
-                {
-                    state.Waypoints.Add(copy);
-                    validWaypointsAdded++;
-                }
-                else
-                {
-                    ModLocator.Loader.LogDebug($"Failed to add waypoint {rw.Id} from route {route.Name} to {loco.Ident} queue");
-                }
-            }
+            List<ManagedWaypoint> copiedFromRoute = CopyWaypointsRemappingLinks(route.Waypoints, loco: loco);
+            state.Waypoints.AddRange(copiedFromRoute);
+            int validWaypointsAdded = copiedFromRoute.Count;
 
             if (wasEmpty && validWaypointsAdded > 0)
             {
@@ -1187,13 +1298,16 @@ namespace WaypointQueue
             var orderWpt = new OrderWaypoint(Graph.LocationToString(loc.Clamped()), null);
             AddWaypoint(loco, orderWpt, isReplacing: false, isInsertingNext: false);
 
-            if (!string.IsNullOrEmpty(name))
+            if (!string.IsNullOrEmpty(name) || SmartSwitchingService.IsDeadEndTrack(loc.segment))
             {
                 LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
                 var added = state.Waypoints.LastOrDefault();
                 if (added != null)
                 {
-                    added.Name = name;
+                    if (!string.IsNullOrEmpty(name))
+                        added.Name = name;
+                    if (SmartSwitchingService.IsDeadEndTrack(loc.segment))
+                        added.SmartDeadEndEntrance = true;
                     UpdateWaypoint(added);
                 }
             }
@@ -1215,13 +1329,7 @@ namespace WaypointQueue
                 ChainRouteId = state.ChainRouteId ?? "",
                 SmartSignals = state.SmartSignals,
             };
-            foreach (var wp in state.Waypoints)
-            {
-                if (wp.TryCopyForRoute(out ManagedWaypoint copy, loco: null))
-                {
-                    route.Waypoints.Add(copy);
-                }
-            }
+            route.Waypoints = CopyWaypointsRemappingLinks(state.Waypoints, loco: null);
             ModStateManager.Shared.SaveRoute(route);
             ModLocator.Loader.Log($"WQP: saved {route.Waypoints.Count} waypoints from {loco.Ident} as route '{route.Name}'.");
         }
@@ -1389,6 +1497,16 @@ namespace WaypointQueue
             if (state.Waypoints.Count == 0) return;
 
             ManagedWaypoint waypoint = state.Waypoints.First();
+
+            if (waypoint.IsTurntableOrder && !waypoint.HasCompletedTurntable)
+            {
+                waypoint.StatusLabel = "Turntable: starting";
+                state.UnresolvedWaypoint = waypoint;
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                ModLocator.Loader.Log($"Starting turntable order for {state.Locomotive?.Ident} at {waypoint.TurntableId}");
+                return;
+            }
+
             waypoint.StatusLabel = "Running to waypoint";
 
             state.UnresolvedWaypoint = waypoint;
@@ -1401,7 +1519,34 @@ namespace WaypointQueue
             }
 
             OrderWaypoint orderWaypoint;
-            if (ModLocator.Settings.EnableWaypointOrientationFeature)
+            bool usedSmartDeadEnd = false;
+            if (waypoint.SmartDeadEndEntrance && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            {
+                if (SmartSwitchingService.TryPlanSmartDeadEndOrder(state.Locomotive, waypoint.Location, out OrderWaypoint smartOrder, out string smartProblem))
+                {
+                    orderWaypoint = smartOrder;
+                    usedSmartDeadEnd = true;
+                    ModLocator.Loader.Log($"WQP Smart Dead-End: {state.Locomotive?.Ident} pushing cars into dead end at {waypoint.Location}");
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(smartProblem))
+                    {
+                        global::UI.Common.Toast.Present($"{state.Locomotive?.DisplayName}: couldn't push cars into dead end ({smartProblem}) — entering normally");
+                    }
+                    orderWaypoint = default;
+                }
+            }
+            else
+            {
+                orderWaypoint = default;
+            }
+
+            if (usedSmartDeadEnd)
+            {
+                // Smart dead-end posed order already planned above
+            }
+            else if (ModLocator.Settings.EnableWaypointOrientationFeature)
             {
                 // Default to zero body length so it doesn't use a potentially outdated body length from when the waypoint was originally placed
                 ModLocator.Loader.LogDebug($"Preparing to create orderWaypoint for {waypoint.ToString()}");
