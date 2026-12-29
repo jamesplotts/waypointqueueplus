@@ -37,6 +37,29 @@ namespace WaypointQueue.Patches
             WaypointWindow.Shared?.Show();
         }
 
+        internal static void ToggleForLocomotive(BaseLocomotive locomotive)
+        {
+            if (locomotive == null)
+                return;
+
+            var window = WaypointWindow.Shared;
+            if (window == null)
+                return;
+
+            bool sameLoco = TrainController.Shared != null && TrainController.Shared.SelectedLocomotive == locomotive;
+            if (window.IsVisible && sameLoco)
+            {
+                window.Hide();
+                return;
+            }
+
+            if (!sameLoco && TrainController.Shared != null)
+            {
+                TrainController.Shared.SelectedCar = locomotive;
+            }
+            window.Show();
+        }
+
         internal static IReadOnlyList<MenuItem> AddContextMenuItem(IReadOnlyList<MenuItem> items, BaseLocomotive locomotive)
         {
             List<MenuItem> list = [.. items];
@@ -191,7 +214,7 @@ namespace WaypointQueue.Patches
             UITooltipProvider tooltip = clone.GetComponent<UITooltipProvider>();
             if (tooltip != null)
             {
-                tooltip.TooltipInfo = new TooltipInfo("Waypoint Queue Plus", "Open this locomotive's waypoint queue");
+                tooltip.TooltipInfo = new TooltipInfo("Waypoint Queue Plus", "Toggle this locomotive's waypoint queue");
             }
         }
 
@@ -201,7 +224,7 @@ namespace WaypointQueue.Patches
             {
                 if (EngineField?.GetValue(_row) is BaseLocomotive locomotive && locomotive != null)
                 {
-                    LocomotiveEntryPoints.OpenForLocomotive(locomotive);
+                    LocomotiveEntryPoints.ToggleForLocomotive(locomotive);
                 }
             }
             catch (Exception e)

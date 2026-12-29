@@ -54,6 +54,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.5.1 (2026-12-28)
+- Clicking the Waypoint Queue button in the **Engine Roster** now toggles the Waypoints window open and closed for that locomotive (and switches to that locomotive if the window is open on a different one).
+
 ### 0.5.0 (2026-12-28)
 - **Usability Overhaul:**
   - **One-click entry points:** Added **Waypoint Queue** to every locomotive's right-click context menu and a queue button to every row in the **Engine Roster**.
