@@ -2,6 +2,7 @@
 using Model;
 using Model.AI;
 using Model.AI.SpeedControl;
+using Model.Physics;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -119,6 +120,69 @@ namespace WaypointQueue.Patches
         private static RouteProfile BuildRouteProfileForNewSpeedTargets(RouteProfile profile, List<SpeedTarget> speedTargets)
         {
             return new RouteProfile(profile.Grades, profile.UnderTrain, profile.Limits, speedTargets.ToList(), profile.AvailableDistanceM, profile.TrainLengthM, profile.OrdersCeilingMps, profile.HardCeilingMps, profile.Curvatures, profile.UnderTrainCurvatures);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch("AverageTrainBrakeCylinder")]
+        static void AverageTrainBrakeCylinderPostfix(AutoEngineer __instance, ref float __result)
+        {
+            if (__result <= 1f || __result >= 2f)
+            {
+                return;
+            }
+
+            BaseLocomotive loco = __instance?.Locomotive;
+            if (loco == null || loco.set == null || loco.air is not LocomotiveAirSystem locoAir)
+            {
+                return;
+            }
+
+            if (locoAir.IsCutOut || locoAir.trainBrakeSetting > 0.01f)
+            {
+                return;
+            }
+
+            float minChargedLine = locoAir.brakeFeedValvePressure - 1f;
+            if (locoAir.BrakeLine.Pressure < minChargedLine)
+            {
+                return;
+            }
+
+            bool foundStuckCar = false;
+            foreach (Car car in loco.EnumerateAirOpen())
+            {
+                if (car == loco || car.air == null || car.air.DefersToLocomotiveAir)
+                {
+                    continue;
+                }
+
+                float cyl = car.air.BrakeCylinder.Pressure;
+                if (cyl <= 1f)
+                {
+                    continue;
+                }
+
+                // If any car still has real braking force (>= 2 PSI), is still charging,
+                // or is actively releasing (triple valve in Release mode), let vanilla wait.
+                if (cyl >= 2f)
+                {
+                    return;
+                }
+
+                float line = car.air.BrakeLine.Pressure;
+                float res = car.air.BrakeReservoir.Pressure;
+                if (line < minChargedLine || line > res + 0.1f)
+                {
+                    return;
+                }
+
+                foundStuckCar = true;
+            }
+
+            if (foundStuckCar)
+            {
+                __result = 0f;
+            }
         }
     }
 }

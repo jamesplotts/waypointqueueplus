@@ -49,6 +49,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.3.2 (2026-12-28)
+- Fixed Auto Engineer getting permanently stuck on *"Charging brake line"* when cars have 1–2 PSI of residual brake cylinder pressure trapped in the triple-valve Lap deadband at full brake-line pressure (which applies 0% braking force in `CarAirSystem` but prevented `AutoEngineer.StartMovement()` from ever releasing the independent brake).
+
 ### 0.3.1 (2026-12-27)
 - Fix memory leaks: evict destination dropdown cache entries on waypoint removal and map unload, clear reroute tracking on map unload, and dispose the MapDidLoadEvent subscription and InputActionAsset on mod unload.
 
