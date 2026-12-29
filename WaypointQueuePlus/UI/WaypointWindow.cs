@@ -549,6 +549,11 @@ namespace WaypointQueue.UI
                 }
                 AddOpt(new("Pick up ready cars...", "Scan nearby industries and interchanges for completed or outbound cars to pull"), () =>
                     PresentPickUpCarsModal(selectedLocomotive));
+                if (HasReconnectTargets(locoWaypointState))
+                {
+                    AddOpt(new("Reconnect to earlier cut...", "Add a one-click order to couple back to cars left by an earlier step (no track click or car name needed)"), () =>
+                        PresentAddReconnectModal(selectedLocomotive));
+                }
                 AddOpt(new("Add refuel stop...", "Append a coal, water, or diesel refuel stop without moving the camera"), () =>
                     PresentAddRefuelStopModal(selectedLocomotive));
                 if (TurntableService.GetSites().Count > 0)
@@ -618,9 +623,14 @@ namespace WaypointQueue.UI
 
         private void BuildBottomActionBar(UIPanelBuilder builder, BaseLocomotive selectedLocomotive, bool hasWaypoints)
         {
+            LocoWaypointState st = selectedLocomotive != null && ModStateManager.Shared != null
+                ? ModStateManager.Shared.GetLocoWaypointState(selectedLocomotive.id)
+                : null;
+            bool hasReconnect = HasReconnectTargets(st);
+
             builder.Spacer(4f);
             builder.AddHRule();
-            builder.Spacer(6f);
+            builder.Spacer(5f);
             builder.HStack(row =>
             {
                 row.AddButtonCompact("+ Track", () => PresentAddIndustryTrackModal(selectedLocomotive))
@@ -632,12 +642,25 @@ namespace WaypointQueue.UI
                 bool hasDeliveries = WaybillDeliveryService.HasActiveWaybills(selectedLocomotive);
                 row.AddButtonCompact(hasDeliveries ? "+ Deliver" : "+ Pickup", () => PresentFreightModal(selectedLocomotive, defaultToDeliver: hasDeliveries))
                     .Tooltip("Freight deliveries & pickups", "Deliver waybills on this train or scan nearby industries for cars ready to pick up.");
+                if (hasReconnect)
+                {
+                    row.Spacer(4f);
+                    row.AddButtonCompact("+ Reconnect", () => PresentAddReconnectModal(selectedLocomotive))
+                        .Tooltip("Reconnect to earlier cut", "Couple back to cars left behind by an earlier step — no track click or car name needed.");
+                }
                 if (TurntableService.GetSites().Count > 0)
                 {
                     row.Spacer(4f);
                     row.AddButtonCompact("+ Turn", () => PresentAddTurntableModal(selectedLocomotive))
                         .Tooltip("Add turntable move", "Turn the engine around 180°, park in a stall, or exit on a lead.");
                 }
+                row.Spacer();
+            });
+            builder.Spacer(4f);
+            builder.HStack(row =>
+            {
+                row.AddButtonCompact("Quick Job", () => PresentQuickJobModal(selectedLocomotive))
+                    .Tooltip("Quick Job Builder", "Build a repeating freight shuttle, passenger shuttle, or MoW work loop in one step.");
                 row.Spacer();
                 if (hasWaypoints)
                 {
@@ -738,9 +761,11 @@ namespace WaypointQueue.UI
                 ManagedWaypoint waypoint = ModStateManager.Shared.GetWaypointById(waypointId, waypointOwnerId, isRouteWindow);
 
                 ForecastResult forecastResult = null;
+                GhostState ghostState = null;
                 if (!isRouteWindow && _currentForecast != null)
                 {
                     _currentForecast.Results.TryGetValue(waypoint.Id, out forecastResult);
+                    _currentForecast.Ghosts.TryGetValue(waypoint.Id, out ghostState);
                 }
 
                 ModLocator.Loader.LogDebug($"Building waypoint section for {waypoint.Id}, at index {index} out of {totalWaypoints}");
@@ -761,8 +786,9 @@ namespace WaypointQueue.UI
                     }
                     var hover = headerRow.gameObject.AddComponent<UIHoverHook>();
                     ManagedWaypoint capturedWp = waypoint;
+                    GhostState capturedGhost = ghostState;
                     ForecastResult capturedForecast = forecastResult;
-                    hover.OnEnter = () => TrackGhostPreviewer.Shared?.Show(capturedWp, capturedForecast);
+                    hover.OnEnter = () => TrackGhostPreviewer.Shared?.Show(capturedWp, capturedGhost, capturedForecast);
                     hover.OnExit = () => TrackGhostPreviewer.Shared?.Clear(capturedWp.Id);
                 }
 
@@ -3462,6 +3488,9 @@ namespace WaypointQueue.UI
             if (entries.Count == 0)
                 return;
 
+            BaseLocomotive loco = TrainController.Shared != null && TrainController.Shared.TryGetCarForId(locoId, out Car lc) ? lc as BaseLocomotive : null;
+            bool anyRequeueable = loco != null && entries.Any(e => e.CanRequeue);
+
             builder.Spacer(8f);
             builder.AddHRule();
             builder.Spacer(6f);
@@ -3472,10 +3501,18 @@ namespace WaypointQueue.UI
                     _showHistory = !_showHistory;
                     RebuildWithScroll();
                 }).Width(26f).Height(26f);
-                row.AddLabel($"<color=#9a9a9a>Recent history ({entries.Count})</color>");
+                row.AddLabel($"<color=#9a9a9a>Completed ({entries.Count})</color>");
                 row.Spacer();
+                if (anyRequeueable)
+                {
+                    row.AddButtonCompact("Re-run all", () =>
+                    {
+                        WaypointQueueController.Shared.RerunAllHistory(loco);
+                    }).Tooltip("Re-run completed steps", "Re-adds all completed steps in chronological order (preserving reconnect links).");
+                }
                 if (_showHistory)
                 {
+                    row.Spacer(4f);
                     row.AddButtonCompact("Clear", () =>
                     {
                         _historyService.Clear(locoId);
@@ -3489,8 +3526,21 @@ namespace WaypointQueue.UI
                 builder.Spacer(4f);
                 foreach (var entry in entries)
                 {
+                    var captured = entry;
                     string prefix = string.IsNullOrEmpty(entry.GameTime) ? "" : $"[{entry.GameTime}] ";
-                    builder.AddLabel($"<size=85%><color=#9a9a9a>{prefix}{entry.Description} ({entry.Outcome})</color></size>");
+                    builder.HStack(row =>
+                    {
+                        row.AddLabel($"<size=84%><color=#9a9a9a>{prefix}{captured.Description} ({captured.Outcome})</color></size>").FlexibleWidth();
+                        if (loco != null && captured.CanRequeue)
+                        {
+                            row.Spacer(4f);
+                            row.AddButtonCompact("+ Add", () =>
+                            {
+                                WaypointQueueController.Shared.ReaddHistoryEntry(loco, captured);
+                            }).Tooltip("Re-add to queue", "Append a fresh copy of this completed step back onto the locomotive's queue.");
+                        }
+                    });
+                    builder.Spacer(2f);
                 }
             }
         }
@@ -4574,6 +4624,80 @@ namespace WaypointQueue.UI
 
                         WaypointQueueController.Shared.AddQuickJobWaypoints(loco, built, repeatLoop, prio);
                         Toast.Present($"Built {built.Count}-step job for {loco.Ident}.");
+                        dismiss();
+                    });
+                });
+            }, false, 520);
+        }
+
+        private static bool HasReconnectTargets(LocoWaypointState state)
+        {
+            if (state == null) return false;
+            if (!string.IsNullOrEmpty(state.LastLeftCarId)) return true;
+            if (state.Waypoints != null && state.Waypoints.Any(w => w != null && (w.HasAnyUncouplingOrders || w.HasAnyPostCouplingCutOrders)))
+                return true;
+            return false;
+        }
+
+        private void PresentAddReconnectModal(BaseLocomotive loco)
+        {
+            if (loco == null || ModStateManager.Shared == null) return;
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            List<string> labels = [];
+            List<string> wpIds = [];
+
+            if (state?.Waypoints != null)
+            {
+                for (int i = 0; i < state.Waypoints.Count; i++)
+                {
+                    ManagedWaypoint wp = state.Waypoints[i];
+                    if (wp == null || (!wp.HasAnyUncouplingOrders && !wp.HasAnyPostCouplingCutOrders))
+                        continue;
+                    string desc = !string.IsNullOrEmpty(wp.Name) ? wp.Name : WaypointDescriber.Describe(wp);
+                    labels.Add($"Cars left by Waypoint #{i + 1} ({desc})");
+                    wpIds.Add(wp.Id);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(state?.LastLeftCarId) && TrainController.Shared != null
+                && TrainController.Shared.TryGetCarForId(state.LastLeftCarId, out Car lastCar) && lastCar != null)
+            {
+                labels.Add($"Last cut left by this train ({lastCar.Ident})");
+                wpIds.Add("");
+            }
+            else if (labels.Count > 0)
+            {
+                labels.Add("Whichever cut this train leaves last");
+                wpIds.Add("");
+            }
+
+            if (labels.Count == 0)
+            {
+                Toast.Present("Add an uncoupling step first so there is a cut to reconnect to.");
+                return;
+            }
+
+            int selectedIdx = 0;
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel($"Reconnect to earlier cut — {loco.Ident}", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(8f);
+                builder.AddField("Reconnect to", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                builder.AddLabel("<size=82%><color=#9a9a9a>Adds a direct couple-back order with air connected and handbrakes released — no track click or car name needed. Survives saved routes and Copy/Paste.</color></size>");
+                builder.Spacer(12f);
+
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Add Reconnect", () =>
+                    {
+                        if (selectedIdx < 0 || selectedIdx >= wpIds.Count) return;
+                        WaypointQueueController.Shared.AddReconnectWaypoint(loco, wpIds[selectedIdx]);
                         dismiss();
                     });
                 });

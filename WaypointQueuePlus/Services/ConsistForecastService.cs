@@ -1,10 +1,12 @@
 using Model;
 using Model.AI;
+using Model.AI.Waypoints;
 using Model.Ops;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Track;
+using Track.Search;
 using UnityEngine;
 using WaypointQueue.Model;
 using WaypointQueue.State;
@@ -12,9 +14,10 @@ using WaypointQueue.State;
 namespace WaypointQueue.Services
 {
     /// <summary>
-    /// Simulates a locomotive's queued waypoints forward from its current consist to produce
-    /// per-waypoint Before -> After consist strips and the projected future consist for the
-    /// Auto Engineer waypoint picker.
+    /// Simulates a locomotive's queued waypoints forward from its current consist to produce:
+    /// - per-waypoint Before -> After consist strips,
+    /// - per-waypoint GhostState (exact track spots of the projected train AND every cut left behind earlier),
+    /// - projected FinalTrain for the Auto Engineer waypoint picker.
     /// Adapted from QbanRambo's Train Orders (Forecast.cs — MIT License).
     /// </summary>
     internal sealed class ForecastCar
@@ -34,6 +37,36 @@ namespace WaypointQueue.Services
         public static ForecastCar Unknown(int number) => new($"__wqp_unknown_{number}", null);
     }
 
+    internal sealed class CarSpot
+    {
+        public CarSpot(List<Location> path)
+        {
+            Path = path;
+        }
+
+        public List<Location> Path { get; }
+        public Location Head => Path[0];
+
+        public CarSpot Reversed() => new(Enumerable.Reverse(Path).Select(l => l.Flipped()).ToList());
+    }
+
+    internal sealed class GhostState
+    {
+        private string _signature;
+        public List<(ForecastCar Car, CarSpot Spot)> Train { get; } = [];
+        public List<(ForecastCar Car, CarSpot Spot)> Left { get; } = [];
+
+        public bool Any => Train.Count > 0 || Left.Count > 0;
+
+        public string Signature => _signature ??= string.Join(";", Train.Select(Format).Concat(["|"]).Concat(Left.Select(Format)));
+
+        private static string Format((ForecastCar Car, CarSpot Spot) entry)
+        {
+            Location head = entry.Spot.Head;
+            return $"{entry.Car.Id}:{head.segment?.id}:{head.distance:F1}:{head.end}";
+        }
+    }
+
     internal sealed class ForecastResult
     {
         public List<ForecastCar> Before { get; set; } = [];
@@ -48,6 +81,7 @@ namespace WaypointQueue.Services
     internal sealed class ForecastRun
     {
         public Dictionary<string, ForecastResult> Results { get; } = [];
+        public Dictionary<string, GhostState> Ghosts { get; } = [];
         public List<ForecastCar> FinalTrain { get; set; } = [];
         public bool FrontAtB { get; set; }
     }
@@ -114,6 +148,11 @@ namespace WaypointQueue.Services
                         {
                             run.Results[wp.Id] = result;
                         }
+                        GhostState ghost = sim.Snapshot();
+                        if (ghost != null && ghost.Any)
+                        {
+                            run.Ghosts[wp.Id] = ghost;
+                        }
                     }
                 }
 
@@ -127,18 +166,27 @@ namespace WaypointQueue.Services
             return run;
         }
 
-        private sealed class StandingGroup(List<ForecastCar> cars, bool cutFromFront)
+        private sealed class StandingGroup(List<ForecastCar> cars, List<CarSpot> spots, bool cutFromFront)
         {
             public List<ForecastCar> Cars { get; } = cars;
+            public List<CarSpot> Spots { get; } = spots;
             public bool CutFromFront { get; } = cutFromFront;
         }
 
         private sealed class Simulation
         {
+            private const float CouplerGap = 0.25f;
+            private const float CouplerOverhang = 0.35f;
+            private const float UnknownLength = 14f;
+            private const float SampleStep = 4f;
+            private const float ProbeDistance = 20f;
+
             private readonly BaseLocomotive _loco;
+            private readonly IGraphView _view;
             private readonly Dictionary<string, StandingGroup> _standing = [];
             private readonly HashSet<string> _placed = [];
             private readonly Dictionary<string, string> _leftByWpId = [];
+            private List<CarSpot> _spots;
             private string _lastLeftCarId;
             private int _unknownCounter;
             private bool _hasMoved;
@@ -149,11 +197,21 @@ namespace WaypointQueue.Services
             public Simulation(BaseLocomotive locomotive)
             {
                 _loco = locomotive;
+                _view = Graph.Shared?.Current;
                 FrontAtB = locomotive.EndToLogical(Car.End.F) == Car.LogicalEnd.B;
                 List<Car> coupled = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
                 if (FrontAtB) coupled.Reverse();
                 Train = coupled.Select(ForecastCar.Of).ToList();
                 foreach (var c in Train) _placed.Add(c.Id);
+
+                try
+                {
+                    _spots = RealSpots();
+                }
+                catch
+                {
+                    _spots = null;
+                }
 
                 if (ModStateManager.Shared != null)
                 {
@@ -173,10 +231,34 @@ namespace WaypointQueue.Services
                 }
             }
 
+            public GhostState Snapshot()
+            {
+                var state = new GhostState();
+                if (_spots != null && _spots.Count == Train.Count)
+                {
+                    for (int i = 0; i < Train.Count; i++)
+                    {
+                        if (_spots[i] != null) state.Train.Add((Train[i], _spots[i]));
+                    }
+                }
+                var seen = new HashSet<StandingGroup>();
+                foreach (StandingGroup group in _standing.Values)
+                {
+                    if (!seen.Add(group) || group.Spots == null) continue;
+                    int count = Math.Min(group.Cars.Count, group.Spots.Count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (group.Spots[i] != null) state.Left.Add((group.Cars[i], group.Spots[i]));
+                    }
+                }
+                return state.Any ? state : null;
+            }
+
             public ForecastResult Apply(ManagedWaypoint wp, bool isFirst)
             {
                 if (wp.IsTurntableOrder)
                 {
+                    _spots = null;
                     _hasMoved = true;
                     return null;
                 }
@@ -185,9 +267,10 @@ namespace WaypointQueue.Services
                     || wp.HasAnyUncouplingOrders
                     || wp.RunAroundMode != ManagedWaypoint.RunAroundSide.None;
 
+                // Pure move / wait / refuel / station step: still place the train spots on track for hover ghost!
                 if (!changesConsist)
                 {
-                    _hasMoved = true;
+                    Place(wp);
                     return null;
                 }
 
@@ -197,9 +280,13 @@ namespace WaypointQueue.Services
                 {
                     ApplyCoupling(wp, result);
                 }
-                else if (wp.HasAnyUncouplingOrders)
+                else
                 {
-                    ApplyUncoupling(wp, result, isFirst);
+                    Place(wp);
+                    if (wp.HasAnyUncouplingOrders)
+                    {
+                        ApplyUncoupling(wp, result, isFirst);
+                    }
                 }
 
                 if (wp.RunAroundMode != ManagedWaypoint.RunAroundSide.None)
@@ -230,6 +317,7 @@ namespace WaypointQueue.Services
                     {
                         result.Problem = true;
                         result.Note = "No car selected to couple to";
+                        Place(wp);
                         return;
                     }
                 }
@@ -268,11 +356,15 @@ namespace WaypointQueue.Services
                     bool attachFront = ArrivingFront(wp) ?? false;
                     if (attachFront) Train.InsertRange(0, unknowns);
                     else Train.AddRange(unknowns);
+                    Place(wp);
                     return;
                 }
 
                 if (string.IsNullOrEmpty(targetId))
+                {
+                    Place(wp);
                     return;
+                }
 
                 if (Train.Any(c => c.Id == targetId))
                 {
@@ -280,10 +372,11 @@ namespace WaypointQueue.Services
                     return;
                 }
 
-                if (!TryTake(targetId, coupleEnd, out List<ForecastCar> outward, out bool? cutFront))
+                if (!TryTake(targetId, coupleEnd, out List<ForecastCar> outward, out List<CarSpot> outwardSpots, out bool? cutFront))
                 {
                     result.Problem = true;
                     result.Note = isBackRef ? "The cut cars are no longer available" : $"Can't find {CarName(targetId)}";
+                    _spots = null;
                     return;
                 }
 
@@ -293,20 +386,20 @@ namespace WaypointQueue.Services
 
                 if (wp.WillPostCoupleCutPickup && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.None)
                 {
-                    ApplyPostCouplePickup(wp, outward, attachAtFront, result);
+                    ApplyPostCouplePickup(wp, outward, outwardSpots, attachAtFront, result);
                 }
                 else if (wp.WillPostCoupleCutDropoff && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.None)
                 {
-                    AttachAll(outward, attachAtFront, result);
+                    AttachAll(outward, outwardSpots, attachAtFront, result);
                     ApplyPostCoupleDropoff(wp, outward, attachAtFront, result);
                 }
                 else
                 {
-                    AttachAll(outward, attachAtFront, result);
+                    AttachAll(outward, outwardSpots, attachAtFront, result);
                 }
             }
 
-            private void AttachAll(List<ForecastCar> outward, bool front, ForecastResult result)
+            private void AttachAll(List<ForecastCar> outward, List<CarSpot> outwardSpots, bool front, ForecastResult result)
             {
                 foreach (var car in outward)
                 {
@@ -314,11 +407,17 @@ namespace WaypointQueue.Services
                     _standing.Remove(car.Id);
                     _placed.Add(car.Id);
                 }
+                List<CarSpot> trainSpots = null;
+                try { trainSpots = CoupledSpots(outwardSpots, front); }
+                catch { trainSpots = null; }
+
                 if (front) Train.InsertRange(0, Enumerable.Reverse(outward));
                 else Train.AddRange(outward);
+                _spots = trainSpots;
+                _hasMoved = true;
             }
 
-            private void ApplyPostCouplePickup(ManagedWaypoint wp, List<ForecastCar> outward, bool front, ForecastResult result)
+            private void ApplyPostCouplePickup(ManagedWaypoint wp, List<ForecastCar> outward, List<CarSpot> outwardSpots, bool front, ForecastResult result)
             {
                 int keepCount = outward.Count;
                 if (wp.WillUncoupleByCount)
@@ -335,7 +434,6 @@ namespace WaypointQueue.Services
                     }
                     else
                     {
-                        // Keep from the coupled car outward through the last matched car
                         int lastIdx = outward.FindLastIndex(c => matched.Contains(c));
                         keepCount = lastIdx + 1;
                     }
@@ -347,7 +445,9 @@ namespace WaypointQueue.Services
                 }
 
                 List<ForecastCar> kept = outward.Take(keepCount).ToList();
+                List<CarSpot> keptSpots = outwardSpots?.Take(keepCount).ToList();
                 List<ForecastCar> left = outward.Skip(keepCount).ToList();
+                List<CarSpot> leftSpots = outwardSpots?.Skip(keepCount).ToList();
 
                 foreach (var car in kept)
                 {
@@ -355,12 +455,19 @@ namespace WaypointQueue.Services
                     _standing.Remove(car.Id);
                     _placed.Add(car.Id);
                 }
+
+                List<CarSpot> trainSpots = null;
+                try { trainSpots = CoupledSpots(keptSpots, front); }
+                catch { trainSpots = null; }
+
                 if (front) Train.InsertRange(0, Enumerable.Reverse(kept));
                 else Train.AddRange(kept);
+                _spots = trainSpots;
+                _hasMoved = true;
 
                 if (left.Count > 0)
                 {
-                    Stand(left, front);
+                    Stand(left, leftSpots, front);
                     _lastLeftCarId = left[0].Id;
                     _leftByWpId[wp.Id] = left[0].Id;
                 }
@@ -409,11 +516,13 @@ namespace WaypointQueue.Services
                 }
 
                 List<ForecastCar> leavingAll = Enumerable.Reverse(fromEnd.Take(coupledGroup.Count + dropOwn.Count)).ToList();
+                List<CarSpot> leavingSpots = ExtractSpots(leavingAll, reverseSpots: front);
+
                 foreach (var c in coupledGroup) result.Added.Remove(c.Id);
                 foreach (var c in dropOwn) result.Leaving.Add(c.Id);
-                foreach (var c in leavingAll) Train.Remove(c);
+                foreach (var c in leavingAll) RemoveFromTrain(c);
 
-                Stand(leavingAll, front);
+                Stand(leavingAll, leavingSpots, front);
                 _lastLeftCarId = leavingAll[0].Id;
                 _leftByWpId[wp.Id] = leavingAll[0].Id;
             }
@@ -468,7 +577,6 @@ namespace WaypointQueue.Services
                         break;
                 }
 
-                // Respect "Make uncoupled cars active" (inverts which side stays with the loco)
                 List<ForecastCar> leaving;
                 if (wp.TakeUncoupledCarsAsActiveCut && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllExceptLocomotives)
                 {
@@ -480,7 +588,6 @@ namespace WaypointQueue.Services
                     leaving = selected;
                 }
 
-                // Ensure the locomotive stays in the active train
                 if (leaving.Any(c => c.Id == _loco.id))
                 {
                     HashSet<string> leavingIds = [.. leaving.Select(c => c.Id)];
@@ -508,15 +615,21 @@ namespace WaypointQueue.Services
                     return;
                 }
 
-                foreach (var car in leaving)
+                // Order leaving cars from the cut coupler outward so StandingGroup[0] is the inner cut car
+                List<ForecastCar> leavingOrdered = cutFromFront
+                    ? Enumerable.Reverse(leaving).ToList()
+                    : leaving.ToList();
+                List<CarSpot> leavingSpots = ExtractSpots(leavingOrdered, reverseSpots: cutFromFront);
+
+                foreach (var car in leavingOrdered)
                 {
                     result.Leaving.Add(car.Id);
-                    Train.Remove(car);
+                    RemoveFromTrain(car);
                 }
 
-                Stand(leaving, cutFromFront);
-                _lastLeftCarId = leaving[0].Id;
-                _leftByWpId[wp.Id] = leaving[0].Id;
+                Stand(leavingOrdered, leavingSpots, cutFromFront);
+                _lastLeftCarId = leavingOrdered[0].Id;
+                _leftByWpId[wp.Id] = leavingOrdered[0].Id;
             }
 
             private void ApplyRunAround(ManagedWaypoint wp, ForecastResult result)
@@ -550,17 +663,213 @@ namespace WaypointQueue.Services
                 }
 
                 if (!cutFront) leaving.Reverse();
+                List<CarSpot> carSpots = ExtractSpots(leaving, reverseSpots: false);
                 foreach (var car in leaving)
                 {
                     result.Leaving.Add(car.Id);
-                    Train.Remove(car);
+                    RemoveFromTrain(car);
                     _placed.Add(car.Id);
                 }
 
                 if (cutFront) Train.AddRange(leaving);
                 else Train.InsertRange(0, leaving);
 
+                // Approximate train spots by re-walking from the far car's spot if known
+                _spots = null;
+                if (carSpots != null && carSpots.Count > 0 && carSpots[0] != null)
+                {
+                    try
+                    {
+                        CarSpot farSpot = cutFront ? carSpots[0] : carSpots[carSpots.Count - 1];
+                        if (farSpot != null)
+                        {
+                            _spots = Walk(farSpot.Head, Train);
+                        }
+                    }
+                    catch { _spots = null; }
+                }
+
                 result.Note = $"Runs around {Cars(leaving.Count)} and couples to their far end";
+            }
+
+            private void RemoveFromTrain(ForecastCar car)
+            {
+                int idx = Train.IndexOf(car);
+                if (idx < 0) return;
+                Train.RemoveAt(idx);
+                if (_spots != null && idx < _spots.Count)
+                    _spots.RemoveAt(idx);
+            }
+
+            private List<CarSpot> ExtractSpots(List<ForecastCar> cars, bool reverseSpots)
+            {
+                if (_spots == null || _spots.Count != Train.Count) return null;
+                var list = new List<CarSpot>(cars.Count);
+                foreach (var car in cars)
+                {
+                    int idx = Train.IndexOf(car);
+                    CarSpot spot = idx >= 0 && idx < _spots.Count ? _spots[idx] : null;
+                    list.Add(reverseSpots ? spot?.Reversed() : spot);
+                }
+                return list;
+            }
+
+            private void Place(ManagedWaypoint wp)
+            {
+                List<CarSpot> previous = _spots;
+                _spots = null;
+                _hasMoved = true;
+
+                if (_view == null || wp == null || !wp.TryResolveLocation(out Location mark) || !mark.IsValid)
+                    return;
+
+                try
+                {
+                    TrackSegment.End side = wp.BodyToward != BodyToward.Unspecified
+                        ? WaypointPose.ToSegmentEnd(wp.BodyToward)
+                        : GuessSide(mark, previous);
+
+                    bool? explicitFront = ArrivingFront(wp);
+                    bool frontArrives = explicitFront ?? FrontLeads(mark, previous);
+                    Location start = WaypointPose.IntoBody(mark, side);
+
+                    if (frontArrives)
+                    {
+                        _spots = Walk(start, Train);
+                    }
+                    else
+                    {
+                        List<CarSpot> revSpots = Walk(start, Enumerable.Reverse(Train).ToList());
+                        revSpots.Reverse();
+                        _spots = revSpots.Select(s => s?.Reversed()).ToList();
+                    }
+                }
+                catch
+                {
+                    _spots = null;
+                }
+            }
+
+            private TrackSegment.End GuessSide(Location mark, List<CarSpot> previous)
+            {
+                Vector3? center = Center(previous);
+                if (!center.HasValue) return TrackSegment.End.B;
+                TrackSegment.End best = TrackSegment.End.B;
+                float bestDist = float.MaxValue;
+                foreach (TrackSegment.End side in new[] { TrackSegment.End.A, TrackSegment.End.B })
+                {
+                    Location probe;
+                    try
+                    {
+                        probe = _view.LocationByMoving(WaypointPose.IntoBody(mark, side), ProbeDistance, false, true);
+                    }
+                    catch { continue; }
+                    float dist = Vector3.Distance(probe.GetPosition(), center.Value);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        best = side;
+                    }
+                }
+                return best;
+            }
+
+            private static bool FrontLeads(Location mark, List<CarSpot> previous)
+            {
+                if (previous == null || previous.Count == 0 || previous[0] == null || previous[previous.Count - 1] == null)
+                    return true;
+                Vector3 target = mark.GetPosition();
+                List<Location> frontPath = previous[0].Path;
+                List<Location> rearPath = previous[previous.Count - 1].Path;
+                return Vector3.Distance(frontPath[0].GetPosition(), target) <= Vector3.Distance(rearPath[rearPath.Count - 1].GetPosition(), target);
+            }
+
+            private static Vector3? Center(List<CarSpot> spots)
+            {
+                List<CarSpot> known = spots?.Where(s => s != null && s.Path.Count > 0).ToList();
+                if (known == null || known.Count == 0) return null;
+                List<Location> mid = known[known.Count / 2].Path;
+                return mid[mid.Count / 2].GetPosition();
+            }
+
+            private List<CarSpot> CoupledSpots(List<CarSpot> keptSpots, bool front)
+            {
+                if (_view == null || keptSpots == null || keptSpots.Count == 0 || keptSpots[0] == null)
+                    return null;
+                Location start = _view.LocationByMoving(keptSpots[0].Head.Flipped(), CouplerGap, false, true);
+                List<ForecastCar> order = front ? Train.ToList() : Enumerable.Reverse(Train).ToList();
+                List<CarSpot> own = Walk(start, order);
+                if (!front)
+                {
+                    own.Reverse();
+                    own = own.Select(s => s?.Reversed()).ToList();
+                }
+                List<CarSpot> coupled = front
+                    ? Enumerable.Reverse(keptSpots).Select(s => s?.Reversed()).ToList()
+                    : keptSpots;
+                return front ? coupled.Concat(own).ToList() : own.Concat(coupled).ToList();
+            }
+
+            private List<CarSpot> RealSpots()
+            {
+                if (_view == null || Train.Count == 0 || Train[0].Car == null) return null;
+                Car front = Train[0].Car;
+                Car.End outer = Car.End.F;
+                if (Train.Count > 1 && Train[1].Car != null)
+                {
+                    Vector3 next = Train[1].Car.LocationF.GetPosition();
+                    Vector3 markF = PosedWaypoint.CouplerMark(_view, front, Car.End.F).GetPosition();
+                    Vector3 markR = PosedWaypoint.CouplerMark(_view, front, Car.End.R).GetPosition();
+                    outer = Vector3.Distance(markF, next) >= Vector3.Distance(markR, next) ? Car.End.F : Car.End.R;
+                }
+                return Walk(IntoCar(front, outer), Train);
+            }
+
+            private Location IntoCar(Car car, Car.End end)
+            {
+                Location mark = PosedWaypoint.CouplerMark(_view, car, end);
+                return _view.LocationByMoving(mark.Flipped(), CouplerOverhang, false, true);
+            }
+
+            private List<CarSpot> Walk(Location start, IList<ForecastCar> cars)
+            {
+                List<float> lengths = cars.Select(c => c.Car != null ? c.Car.carLength : UnknownLength).ToList();
+                float total = lengths.Sum() + CouplerGap * Mathf.Max(0, lengths.Count - 1);
+                var spans = new List<WalkSegment>();
+                TrackPlacement.Walk(_view, start, total, null, spans);
+                var spots = new List<CarSpot>(cars.Count);
+                float at = 0f;
+                foreach (float len in lengths)
+                {
+                    spots.Add(Fill(spans, at, at + len));
+                    at += len + CouplerGap;
+                }
+                return spots;
+            }
+
+            private static CarSpot Fill(List<WalkSegment> spans, float from, float to)
+            {
+                var points = new List<Location>();
+                for (float d = from; ; d += SampleStep)
+                {
+                    float clamped = Mathf.Min(d, to);
+                    if (!TryAt(spans, clamped, out Location loc)) break;
+                    points.Add(loc);
+                    if (clamped >= to) break;
+                }
+                return points.Count >= 2 ? new CarSpot(points) : null;
+            }
+
+            private static bool TryAt(List<WalkSegment> spans, float distance, out Location location)
+            {
+                foreach (WalkSegment span in spans)
+                {
+                    if (distance < span.EntryDistance - 0.001f || distance > span.ExitDistance + 0.001f) continue;
+                    location = span.EntryLocation.Moving(distance - span.EntryDistance);
+                    return true;
+                }
+                location = default;
+                return false;
             }
 
             private List<ForecastCar> MatchBlock(List<ForecastCar> ordered, ManagedWaypoint wp, bool isPostCouple)
@@ -597,9 +906,7 @@ namespace WaypointQueue.Services
                 if (ops == null) return null;
 
                 if (wp.WillUncoupleByNoDestination)
-                {
                     return fc => fc.Car != null && !ops.TryGetDestinationInfo(fc.Car, out _, out _, out _, out _);
-                }
 
                 if (wp.WillUncoupleByDestinationTrack)
                 {
@@ -693,23 +1000,31 @@ namespace WaypointQueue.Services
                 guessed = false;
                 bool? explicitFront = ArrivingFront(wp);
                 if (explicitFront.HasValue)
-                {
                     return wp.CountUncoupledFromNearestToWaypoint ? explicitFront.Value : !explicitFront.Value;
+
+                if (_spots != null && _spots.Count == Train.Count && _spots.Count > 1 && _spots[0] != null && _spots[_spots.Count - 1] != null
+                    && wp.TryResolveLocation(out Location wpLoc) && wpLoc.IsValid)
+                {
+                    Vector3 target = wpLoc.GetPosition();
+                    Vector3 frontPos = _spots[0].Head.GetPosition();
+                    List<Location> rearPath = _spots[_spots.Count - 1].Path;
+                    Vector3 rearPos = rearPath[rearPath.Count - 1].GetPosition();
+                    bool frontCloser = Vector3.Distance(frontPos, target) <= Vector3.Distance(rearPos, target);
+                    return wp.CountUncoupledFromNearestToWaypoint ? frontCloser : !frontCloser;
                 }
 
-                if (isFirst && !_hasMoved && wp.TryResolveLocation(out Location wpLoc) && Train.Count > 1)
+                if (isFirst && !_hasMoved && wp.TryResolveLocation(out Location loc0) && Train.Count > 1)
                 {
                     Car first = Train[0].Car;
                     Car last = Train[Train.Count - 1].Car;
                     if (first != null && last != null)
                     {
-                        Vector3 target = wpLoc.GetPosition();
+                        Vector3 target = loc0.GetPosition();
                         bool frontCloser = Vector3.Distance(first.LocationF.GetPosition(), target) <= Vector3.Distance(last.LocationF.GetPosition(), target);
                         return wp.CountUncoupledFromNearestToWaypoint ? frontCloser : !frontCloser;
                     }
                 }
 
-                // Default heuristic: locomotive leads, so cars behind it are furthest from the waypoint unless reversed
                 int locoIdx = Train.FindIndex(c => c.Id == _loco.id);
                 if (locoIdx >= 0)
                 {
@@ -718,7 +1033,7 @@ namespace WaypointQueue.Services
                     if (aheadCars == 0 && behindCars > 0)
                     {
                         guessed = true;
-                        return !wp.CountUncoupledFromNearestToWaypoint ? false : false;
+                        return false;
                     }
                     if (behindCars == 0 && aheadCars > 0)
                     {
@@ -734,16 +1049,30 @@ namespace WaypointQueue.Services
             private bool NearerFront(ForecastCar target)
             {
                 if (target.Car == null || Train.Count < 2) return false;
+                Vector3 pos = target.Car.LocationF.GetPosition();
+                if (_spots != null && _spots.Count > 0 && _spots[0] != null && _spots[_spots.Count - 1] != null)
+                {
+                    List<Location> rearPath = _spots[_spots.Count - 1].Path;
+                    return Vector3.Distance(pos, _spots[0].Head.GetPosition()) < Vector3.Distance(pos, rearPath[rearPath.Count - 1].GetPosition());
+                }
                 Car first = Train.FirstOrDefault(c => c.Car != null)?.Car;
                 Car last = Train.LastOrDefault(c => c.Car != null)?.Car;
                 if (first == null || last == null || first == last) return false;
-                Vector3 pos = target.Car.LocationF.GetPosition();
                 return Vector3.Distance(pos, first.LocationF.GetPosition()) < Vector3.Distance(pos, last.LocationF.GetPosition());
             }
 
-            private void Stand(List<ForecastCar> cars, bool cutFromFront)
+            private Car.End NearerEnd(Car target)
             {
-                var group = new StandingGroup(cars, cutFromFront);
+                Vector3? center = Center(_spots);
+                if (!center.HasValue || _view == null) return Car.End.F;
+                Vector3 front = PosedWaypoint.CouplerMark(_view, target, Car.End.F).GetPosition();
+                Vector3 rear = PosedWaypoint.CouplerMark(_view, target, Car.End.R).GetPosition();
+                return Vector3.Distance(front, center.Value) <= Vector3.Distance(rear, center.Value) ? Car.End.F : Car.End.R;
+            }
+
+            private void Stand(List<ForecastCar> cars, List<CarSpot> spots, bool cutFromFront)
+            {
+                var group = new StandingGroup(cars, spots, cutFromFront);
                 foreach (var car in cars)
                 {
                     _standing[car.Id] = group;
@@ -751,9 +1080,10 @@ namespace WaypointQueue.Services
                 }
             }
 
-            private bool TryTake(string targetId, Car.End? coupleEnd, out List<ForecastCar> outward, out bool? cutFront)
+            private bool TryTake(string targetId, Car.End? coupleEnd, out List<ForecastCar> outward, out List<CarSpot> spots, out bool? cutFront)
             {
                 outward = null;
+                spots = null;
                 cutFront = null;
 
                 if (_standing.TryGetValue(targetId, out StandingGroup group))
@@ -762,8 +1092,14 @@ namespace WaypointQueue.Services
                     List<ForecastCar> cars = group.Cars;
                     bool fromOuter = idx > 0 && idx == cars.Count - 1;
                     outward = fromOuter ? Enumerable.Reverse(cars).ToList() : cars.Skip(idx).ToList();
+                    if (group.Spots != null)
+                    {
+                        spots = fromOuter
+                            ? Enumerable.Reverse(group.Spots).Select(s => s?.Reversed()).ToList()
+                            : group.Spots.Skip(idx).ToList();
+                    }
                     foreach (var c in cars) _standing.Remove(c.Id);
-                    if (!fromOuter && idx > 0) Stand(cars.Take(idx).ToList(), group.CutFromFront);
+                    if (!fromOuter && idx > 0) Stand(cars.Take(idx).ToList(), group.Spots?.Take(idx).ToList(), group.CutFromFront);
                     cutFront = group.CutFromFront;
                     return true;
                 }
@@ -776,22 +1112,42 @@ namespace WaypointQueue.Services
                 if (at < 0) return false;
 
                 List<Car> ordered;
+                Car.End end;
                 if (coupleEnd.HasValue && at > 0 && at < real.Count - 1)
                 {
-                    ordered = target.EndToLogical(coupleEnd.Value) == Car.LogicalEnd.B
+                    end = coupleEnd.Value;
+                    ordered = target.EndToLogical(end) == Car.LogicalEnd.B
                         ? Enumerable.Reverse(real.Take(at + 1)).ToList()
                         : real.Skip(at).ToList();
                 }
-                else if (at == real.Count - 1 && real.Count > 1)
+                else if (real.Count == 1)
                 {
+                    end = coupleEnd ?? NearerEnd(target);
+                    ordered = real;
+                }
+                else if (at == 0)
+                {
+                    end = target.LogicalToEnd(Car.LogicalEnd.A);
+                    ordered = real;
+                }
+                else if (at == real.Count - 1)
+                {
+                    end = target.LogicalToEnd(Car.LogicalEnd.B);
                     ordered = Enumerable.Reverse(real).ToList();
                 }
                 else
                 {
+                    end = target.LogicalToEnd(Car.LogicalEnd.A);
                     ordered = real.Skip(at).ToList();
                 }
 
                 outward = ordered.Select(ForecastCar.Of).ToList();
+                try
+                {
+                    if (_view != null)
+                        spots = Walk(IntoCar(target, end), outward);
+                }
+                catch { spots = null; }
                 return true;
             }
 

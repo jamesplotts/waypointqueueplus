@@ -118,7 +118,16 @@ namespace WaypointQueue
             if (waypoint.WillCoupleBack)
                 return "couple back to last cut";
             if (waypoint.WillCoupleToWaypointCut)
+            {
+                if (!string.IsNullOrEmpty(waypoint.CoupleBackFromWaypointId) && !string.IsNullOrEmpty(waypoint.LocomotiveId) && State.ModStateManager.Shared != null)
+                {
+                    var st = State.ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+                    int srcIdx = st?.Waypoints?.FindIndex(w => w.Id == waypoint.CoupleBackFromWaypointId) ?? -1;
+                    if (srcIdx >= 0)
+                        return $"couple to cut from #{srcIdx + 1}";
+                }
                 return "couple to earlier cut";
+            }
             return null;
         }
 

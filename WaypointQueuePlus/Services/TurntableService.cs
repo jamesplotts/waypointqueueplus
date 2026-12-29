@@ -208,8 +208,8 @@ namespace WaypointQueue.Services
         private const float ClearMeters = 6f;
         private const float StallMargin = 2f;
         private const float StallSearch = 500f;
-        private const float MinCorrection = 0.3f;
-        private const int MaxRetries = 2;
+        private const float MinCorrection = 0.12f;
+        private const int MaxRetries = 4;
         private const float MetersToFeet = 3.28084f;
         private const float IdleSeconds = 1.5f;
         private const int MaxReissues = 3;
@@ -268,15 +268,39 @@ namespace WaypointQueue.Services
             _ => null
         };
 
+        internal static float CalculateWheelbase(List<Car> cars, out float overhangA, out float overhangB)
+        {
+            overhangA = 0f;
+            overhangB = 0f;
+            if (cars == null || cars.Count == 0) return 0f;
+            float total = AutoEngineerPlanner.CalculateTotalLength(cars);
+            Graph graph = Graph.Shared;
+            if (graph == null) return total;
+
+            try
+            {
+                Car first = cars[0];
+                Car last = cars[cars.Count - 1];
+                if (first.LocationA.IsValid && first.WheelBoundsA.IsValid)
+                    overhangA = Mathf.Clamp(Vector3.Distance(graph.GetPosition(first.LocationA), graph.GetPosition(first.WheelBoundsA)), 0f, first.carLength * 0.4f);
+                if (last.LocationB.IsValid && last.WheelBoundsB.IsValid)
+                    overhangB = Mathf.Clamp(Vector3.Distance(graph.GetPosition(last.LocationB), graph.GetPosition(last.WheelBoundsB)), 0f, last.carLength * 0.4f);
+            }
+            catch { }
+
+            return Mathf.Max(0f, total - overhangA - overhangB);
+        }
+
         internal static string CheckRefusal(BaseLocomotive locomotive, TurntableSite site)
         {
             List<Car> cars = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
             if (cars.Any(SmartSwitchingService.IsFreightOrPassengerCar))
                 return "Uncouple cars before using the turntable";
-            float length = AutoEngineerPlanner.CalculateTotalLength(cars);
+            float totalLength = AutoEngineerPlanner.CalculateTotalLength(cars);
+            float wheelbase = CalculateWheelbase(cars, out _, out _);
             float bridge = site.Bridge.GetLength();
-            return length > bridge
-                ? $"Too long for the turntable: {length * MetersToFeet:0} ft on a {bridge * MetersToFeet:0} ft bridge"
+            return wheelbase > bridge + 0.05f
+                ? $"Too long for the turntable: {wheelbase * MetersToFeet:0} ft wheelbase ({totalLength * MetersToFeet:0} ft overall) on a {bridge * MetersToFeet:0} ft bridge"
                 : null;
         }
 
@@ -479,18 +503,27 @@ namespace WaypointQueue.Services
             Graph graph = Graph.Shared;
             var view = graph.Current;
             TrackSegment bridge = _site.Bridge;
-            float length = AutoEngineerPlanner.CalculateTotalLength(_cars);
+            float wheelbase = CalculateWheelbase(_cars, out float overhangA, out float overhangB);
             Location center = view.LocationByMoving(new Location(bridge, bridge.GetLength() / 2f, TrackSegment.End.A), _shift, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
+            Vector3 centerPos = graph.GetPosition(center);
 
             PlacementPlan? best = null;
+            float bestScore = float.MaxValue;
             foreach (WaypointEnd end in new[] { WaypointEnd.A, WaypointEnd.B })
             {
+                // Place the leading coupler so the wheel-to-wheel span is centered on the bridge,
+                // accounting for asymmetric pilot vs tender overhangs (e.g. Berkshire on a 98 ft bridge).
+                float leadOverhang = end == WaypointEnd.A ? overhangA : overhangB;
+                float targetReach = wheelbase / 2f + leadOverhang;
+
                 foreach (float sign in new[] { 1f, -1f })
                 {
+                    Location moved;
                     Location mark;
                     try
                     {
-                        mark = graph.LocationOrientedToward(view.LocationByMoving(center, sign * length / 2f, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true), center);
+                        moved = view.LocationByMoving(center, sign * targetReach, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
+                        mark = graph.LocationOrientedToward(moved, center);
                     }
                     catch
                     {
@@ -502,8 +535,12 @@ namespace WaypointQueue.Services
                         message ??= plan.Message;
                         continue;
                     }
-                    if (best.HasValue && plan.RouteDistance >= best.Value.RouteDistance) continue;
+                    float actualReach = Vector3.Distance(centerPos, graph.GetPosition(moved));
+                    float clampPenalty = Mathf.Max(0f, targetReach - actualReach) * 50f;
+                    float score = plan.RouteDistance + clampPenalty;
+                    if (best.HasValue && score >= bestScore) continue;
                     best = plan;
+                    bestScore = score;
                 }
             }
             if (!best.HasValue) return null;
@@ -626,13 +663,19 @@ namespace WaypointQueue.Services
         private bool OnBridge()
         {
             TrackSegment bridge = _site.Bridge;
-            return _cars.All(c => c.LocationA.segment == bridge || c.LocationB.segment == bridge);
+            return _cars.All(c =>
+            {
+                Location a = c.WheelBoundsA.IsValid ? c.WheelBoundsA : c.LocationA;
+                Location b = c.WheelBoundsB.IsValid ? c.WheelBoundsB : c.LocationB;
+                return a.segment == bridge && b.segment == bridge;
+            });
         }
 
         private bool Touching()
         {
             TrackSegment bridge = _site.Bridge;
-            return _cars.Any(c => c.LocationA.segment == bridge || c.LocationB.segment == bridge) || _site.Turntable.TryGetCarBlockingMovement(out _);
+            return _cars.Any(c => c.LocationA.segment == bridge || c.LocationB.segment == bridge || c.WheelBoundsA.segment == bridge || c.WheelBoundsB.segment == bridge)
+                || _site.Turntable.TryGetCarBlockingMovement(out _);
         }
 
         private float CenterError()
@@ -642,8 +685,10 @@ namespace WaypointQueue.Services
             Vector3 endB = graph.GetPosition(_site.Turntable.BridgeLocation(TrackSegment.End.B, 0f));
             Vector3 axis = (endB - endA).ZeroY();
             if (axis.sqrMagnitude < 0.01f) return 0f;
-            Vector3 first = graph.GetPosition(_cars[0].LocationA);
-            Vector3 last = graph.GetPosition(_cars[_cars.Count - 1].LocationB);
+            Location firstLoc = _cars[0].WheelBoundsA.IsValid ? _cars[0].WheelBoundsA : _cars[0].LocationA;
+            Location lastLoc = _cars[_cars.Count - 1].WheelBoundsB.IsValid ? _cars[_cars.Count - 1].WheelBoundsB : _cars[_cars.Count - 1].LocationB;
+            Vector3 first = graph.GetPosition(firstLoc);
+            Vector3 last = graph.GetPosition(lastLoc);
             return Vector3.Dot(((first + last) / 2f - (endA + endB) / 2f).ZeroY(), axis.normalized);
         }
 

@@ -866,6 +866,150 @@ namespace WaypointQueue
             RestartCoroutine();
         }
 
+        internal void AddReconnectWaypoint(BaseLocomotive loco, string sourceWaypointId)
+        {
+            if (loco == null) return;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            _undoService?.RecordSnapshot(state);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            // Use the source cut waypoint's location (or last left car's location / loco location) as reference location for map pins & jump
+            Location refLoc = loco.LocationF.Clamped();
+            if (!string.IsNullOrEmpty(sourceWaypointId))
+            {
+                ManagedWaypoint srcWp = state.Waypoints.FirstOrDefault(w => w.Id == sourceWaypointId);
+                if (srcWp != null && srcWp.TryResolveLocation(out Location srcLoc) && srcLoc.IsValid)
+                    refLoc = srcLoc.Clamped();
+            }
+            else if (!string.IsNullOrEmpty(state.LastLeftCarId) && TrainController.Shared.TryGetCarForId(state.LastLeftCarId, out Car leftCar) && leftCar != null)
+            {
+                refLoc = leftCar.LocationF.Clamped();
+            }
+
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(refLoc), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                StopAtWaypoint = true,
+                ConnectAirOnCouple = true,
+                ReleaseHandbrakesOnCouple = true,
+                CouplingSearchMode = string.IsNullOrEmpty(sourceWaypointId)
+                    ? ManagedWaypoint.CoupleSearchMode.CoupleBack
+                    : ManagedWaypoint.CoupleSearchMode.CoupleToWaypointCut,
+                CoupleBackFromWaypointId = sourceWaypointId ?? ""
+            };
+
+            state.Waypoints.Add(waypoint);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+            ModLocator.Loader.Log($"WQP: added reconnect waypoint (source={sourceWaypointId ?? "last cut"}) for {loco.Ident}");
+            RestartCoroutine();
+        }
+
+        internal void ReaddHistoryEntry(BaseLocomotive loco, CompletedWaypointEntry entry)
+        {
+            if (loco == null || entry == null || !entry.CanRequeue) return;
+
+            ManagedWaypoint orig = ManagedWaypoint.FromPropertyValue(entry.SerializedWaypoint);
+            if (orig == null || !orig.TryCopyForRoute(out ManagedWaypoint copy, loco: loco))
+            {
+                global::UI.Common.Toast.Present("Couldn't re-add that waypoint (location or target car no longer valid).");
+                return;
+            }
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            _undoService?.RecordSnapshot(state);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            state.Waypoints.Add(copy);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                copy.StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+            global::UI.Common.Toast.Present($"Re-added \"{entry.Description}\" to {loco.Ident}.");
+            RestartCoroutine();
+        }
+
+        internal void RerunAllHistory(BaseLocomotive loco)
+        {
+            if (loco == null || _historyService == null) return;
+            List<CompletedWaypointEntry> entries = _historyService.GetChronologicalHistory(loco.id)
+                .Where(e => e.CanRequeue)
+                .ToList();
+            if (entries.Count == 0)
+            {
+                global::UI.Common.Toast.Present("No re-queueable history entries.");
+                return;
+            }
+
+            List<ManagedWaypoint> originals = entries
+                .Select(e => ManagedWaypoint.FromPropertyValue(e.SerializedWaypoint))
+                .Where(w => w != null)
+                .ToList();
+            List<ManagedWaypoint> copies = CopyWaypointsRemappingLinks(originals, loco: loco);
+            if (copies.Count == 0)
+            {
+                global::UI.Common.Toast.Present("Couldn't re-queue history entries.");
+                return;
+            }
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            _undoService?.RecordSnapshot(state);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+            bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
+
+            state.Waypoints.AddRange(copies);
+            if (startPaused)
+            {
+                state.IsPaused = true;
+                state.Waypoints[0].StatusLabel = "Paused (planning)";
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+            global::UI.Common.Toast.Present($"Re-queued {copies.Count} step{(copies.Count == 1 ? "" : "s")} from history.");
+            RestartCoroutine();
+        }
+
         internal void AddQuickJobWaypoints(BaseLocomotive loco, List<ManagedWaypoint> waypoints, bool repeat, LocoPriority? priority = null)
         {
             if (loco == null || waypoints == null || waypoints.Count == 0)
@@ -1829,7 +1973,32 @@ namespace WaypointQueue
 
             OrderWaypoint orderWaypoint;
             bool usedSpecializedPlan = false;
-            if (waypoint.IsStationOrder && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            if ((waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyCouplingBack && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            {
+                string targetCarId = waypoint.WillCoupleToWaypointCut && !string.IsNullOrEmpty(waypoint.CoupleBackFromWaypointId)
+                    ? (state.CutCarIdByWaypointId.TryGetValue(waypoint.CoupleBackFromWaypointId, out string byWp) ? byWp : null)
+                    : state.LastLeftCarId;
+
+                if (!string.IsNullOrEmpty(targetCarId)
+                    && TrainController.Shared.TryGetCarForId(targetCarId, out Car cutCar)
+                    && cutCar != null
+                    && !cutCar.IsInBardo
+                    && !state.Locomotive.EnumerateCoupled().Contains(cutCar)
+                    && SmartSwitchingService.TryPlanCoupleToCut(state.Locomotive, cutCar, out OrderWaypoint directCoupleOrder, out Car chosenCar, out _))
+                {
+                    waypoint.CoupleToCarId = chosenCar.id;
+                    waypoint.CurrentlyCouplingBack = true;
+                    waypoint.StatusLabel = $"Coupling back to {chosenCar.Ident}";
+                    orderWaypoint = directCoupleOrder;
+                    usedSpecializedPlan = true;
+                    ModLocator.Loader.Log($"WQP Direct Reconnect: {state.Locomotive?.Ident} routing directly to cut car {chosenCar.Ident}");
+                }
+                else
+                {
+                    orderWaypoint = default;
+                }
+            }
+            else if (waypoint.IsStationOrder && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
             {
                 PassengerService.KeepUpcomingCoachDestinations(state.Locomotive, state.Waypoints);
                 var stop = PassengerService.FindStop(waypoint.StationId);

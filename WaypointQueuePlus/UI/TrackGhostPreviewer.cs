@@ -13,15 +13,22 @@ using WaypointQueue.Services;
 namespace WaypointQueue.UI
 {
     /// <summary>
-    /// Draws a translucent native track highlight ribbon when hovering a waypoint card in the
-    /// Waypoints window, previewing the projected train length along the track at that stop.
+    /// Draws per-car track ghost highlights when hovering a waypoint card in the Waypoints window:
+    /// shows every car of the projected train (loco, tender, and all cars) in cyan AND every
+    /// cut left behind by earlier queued steps in warm amber.
+    /// Adapted from QbanRambo's Train Orders (Ghosts.cs — MIT License).
     /// </summary>
     internal class TrackGhostPreviewer : MonoBehaviour
     {
         public static TrackGhostPreviewer Shared { get; private set; }
 
-        private string _ghostToken;
+        private static readonly Color TrainGhostColor = new(0.25f, 0.85f, 1f);
+        private static readonly Color LeftCutColor = new(1f, 0.72f, 0.25f);
+        private static readonly Color ProblemGhostColor = new(1f, 0.35f, 0.3f);
+
+        private readonly List<string> _tokens = [];
         private string _activeWpId;
+        private string _activeSig;
 
         private void Awake()
         {
@@ -46,59 +53,90 @@ namespace WaypointQueue.UI
             if (Shared == this) Shared = null;
         }
 
-        public void Show(ManagedWaypoint waypoint, ForecastResult forecast)
+        public void Show(ManagedWaypoint waypoint, GhostState ghost, ForecastResult forecast)
         {
-            if (waypoint == null || !waypoint.TryResolveLocation(out Location loc) || !loc.IsValid)
+            if (waypoint == null)
             {
                 Clear();
                 return;
             }
 
-            if (_activeWpId == waypoint.Id && !string.IsNullOrEmpty(_ghostToken))
+            string sig = ghost != null ? $"{waypoint.Id}:{ghost.Signature}" : waypoint.Id;
+            if (_activeWpId == waypoint.Id && _activeSig == sig && _tokens.Count > 0)
                 return;
 
             Clear();
 
             var indicator = SegmentIndicatorController.Shared;
-            var graph = Graph.Shared;
-            if (indicator == null || graph == null) return;
+            if (indicator == null) return;
 
             try
             {
+                // Turntable orders highlight the bridge or target stall/lead segments
+                if (waypoint.IsTurntableOrder)
+                {
+                    TurntableSite site = TurntableService.Find(waypoint.TurntableId);
+                    if (site != null)
+                    {
+                        List<TrackSegment> segs = !waypoint.TurntableExitIndex.HasValue
+                            ? (site.Bridge != null ? [site.Bridge] : [])
+                            : site.Tracks.FirstOrDefault(t => t.Index == waypoint.TurntableExitIndex.Value)?.Segments.ToList() ?? [];
+                        if (segs.Count > 0)
+                        {
+                            _tokens.Add(indicator.Add(segs));
+                            _activeWpId = waypoint.Id;
+                            _activeSig = sig;
+                            return;
+                        }
+                    }
+                }
+
+                // Full per-car forecast ghost: all standing cuts left by earlier steps + every car in the projected train!
+                if (ghost != null && ghost.Any)
+                {
+                    Color trainColor = forecast != null && forecast.Problem ? ProblemGhostColor : TrainGhostColor;
+                    foreach (var (car, spot) in ghost.Left)
+                    {
+                        _tokens.Add(indicator.Add(spot.Path, LeftCutColor, ShowsChevrons(car)));
+                    }
+                    foreach (var (car, spot) in ghost.Train)
+                    {
+                        _tokens.Add(indicator.Add(spot.Reversed().Path, trainColor, ShowsChevrons(car)));
+                    }
+                    _activeWpId = waypoint.Id;
+                    _activeSig = sig;
+                    return;
+                }
+
+                // Fallback single-ribbon preview if walk spots weren't available
+                var graph = Graph.Shared;
+                if (graph == null || !waypoint.TryResolveLocation(out Location loc) || !loc.IsValid)
+                    return;
+
                 float length = EstimateLength(waypoint, forecast);
                 float half = Mathf.Clamp(length * 0.5f, 6f, 250f);
-
                 List<Location> path = [];
                 const int steps = 8;
                 for (int i = -steps; i <= steps; i++)
                 {
-                    float offset = (half * i) / steps;
                     try
                     {
-                        Location pt = graph.LocationByMoving(loc, offset, false, true);
+                        Location pt = graph.LocationByMoving(loc, (half * i) / steps, false, true);
                         if (pt.IsValid) path.Add(pt);
                     }
                     catch { }
                 }
-
                 if (path.Count < 2)
-                {
                     path = [graph.LocationByMoving(loc, -4f, false, true), loc, graph.LocationByMoving(loc, 4f, false, true)];
-                }
 
-                Color color = forecast != null && forecast.Problem
-                    ? new Color(1f, 0.35f, 0.3f, 0.85f)
-                    : (waypoint.IsStationOrder
-                        ? new Color(0.4f, 0.85f, 1f, 0.85f)
-                        : (waypoint.HasAnyCouplingOrders
-                            ? new Color(1f, 0.72f, 0.25f, 0.85f)
-                            : new Color(0.45f, 0.92f, 0.55f, 0.85f)));
-
-                _ghostToken = indicator.Add([], color);
-                indicator.UpdatePath(_ghostToken, path);
-                indicator.SetDirectional(_ghostToken, false);
-                indicator.SetColor(_ghostToken, color);
+                Color color = forecast != null && forecast.Problem ? ProblemGhostColor : TrainGhostColor;
+                string token = indicator.Add([], color);
+                indicator.UpdatePath(token, path);
+                indicator.SetDirectional(token, false);
+                indicator.SetColor(token, color);
+                _tokens.Add(token);
                 _activeWpId = waypoint.Id;
+                _activeSig = sig;
             }
             catch (Exception ex)
             {
@@ -112,30 +150,27 @@ namespace WaypointQueue.UI
             if (!string.IsNullOrEmpty(onlyIfWpId) && _activeWpId != onlyIfWpId)
                 return;
 
-            if (!string.IsNullOrEmpty(_ghostToken))
+            var indicator = SegmentIndicatorController.Shared;
+            if (indicator != null && _tokens.Count > 0)
             {
-                try { SegmentIndicatorController.Shared?.Remove(_ghostToken); } catch { }
-                _ghostToken = null;
+                foreach (string token in _tokens)
+                {
+                    try { indicator.Remove(token); } catch { }
+                }
             }
+            _tokens.Clear();
             _activeWpId = null;
+            _activeSig = null;
         }
+
+        private static bool ShowsChevrons(ForecastCar car) => car.Car != null && (car.Car.CarType.IsLocomotive || car.Car.CarType.IsTender);
 
         private static float EstimateLength(ManagedWaypoint waypoint, ForecastResult forecast)
         {
             if (forecast != null && forecast.After != null && forecast.After.Count > 0)
-            {
-                float sum = 0f;
-                foreach (var fc in forecast.After)
-                {
-                    sum += fc.Car != null ? fc.Car.carLength : 14f;
-                }
-                return sum;
-            }
+                return forecast.After.Sum(fc => fc.Car != null ? fc.Car.carLength : 14f);
             if (waypoint.Locomotive != null)
-            {
-                var cars = waypoint.Locomotive.EnumerateCoupled().ToList();
-                return AutoEngineerPlanner.CalculateTotalLength(cars);
-            }
+                return AutoEngineerPlanner.CalculateTotalLength(waypoint.Locomotive.EnumerateCoupled().ToList());
             return 30f;
         }
     }
