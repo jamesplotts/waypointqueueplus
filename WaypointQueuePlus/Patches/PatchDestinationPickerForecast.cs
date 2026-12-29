@@ -29,6 +29,9 @@ namespace WaypointQueue.Patches
                 if (WaypointWindow.Shared == null || !WaypointWindow.Shared.IsVisible)
                     return;
 
+                if (ModLocator.Settings != null && !ModLocator.Settings.EnablePickerLengthForecast)
+                    return;
+
                 List<Car> projected = ConsistForecastService.GetProjectedConsist(____locomotive);
                 if (projected == null || projected.Count == 0)
                     return;

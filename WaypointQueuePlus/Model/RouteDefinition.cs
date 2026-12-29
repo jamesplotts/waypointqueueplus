@@ -21,6 +21,7 @@ namespace WaypointQueue
         public string RepeatUntilTimeString { get; set; } = string.Empty;
         public string ChainRouteId { get; set; } = string.Empty;
         public bool? SmartSignals { get; set; }
+        public LocoPriority? Priority { get; set; }
 
         public Value ToPropertyValue()
         {
@@ -44,6 +45,8 @@ namespace WaypointQueue
                 dictionary[ValueKeys.ChainRouteId] = Value.String(ChainRouteId);
             if (SmartSignals.HasValue)
                 dictionary[ValueKeys.SmartSignals] = Value.Bool(SmartSignals.Value);
+            if (Priority.HasValue)
+                dictionary[ValueKeys.Priority] = Value.Int((int)Priority.Value);
 
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
         }
@@ -73,6 +76,8 @@ namespace WaypointQueue
                 route.ChainRouteId = chainVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.SmartSignals, out Value smartSigVal) && !smartSigVal.IsNull)
                 route.SmartSignals = smartSigVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.Priority, out Value prioVal) && !prioVal.IsNull)
+                route.Priority = (LocoPriority)Math.Max(0, Math.Min(2, prioVal.IntValue));
 
             return route;
         }
@@ -90,6 +95,7 @@ namespace WaypointQueue
             internal static readonly string RepeatUntilTimeString = "wqp_repeat_until_time";
             internal static readonly string ChainRouteId = "wqp_chain_route_id";
             internal static readonly string SmartSignals = "wqp_smart_signals";
+            internal static readonly string Priority = "wqp_priority";
         }
     }
 }

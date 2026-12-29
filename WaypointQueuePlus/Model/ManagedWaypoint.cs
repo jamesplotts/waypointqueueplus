@@ -89,7 +89,8 @@ namespace WaypointQueue
             MowWorkDone,
             TrainPass,
             MinCarCount,
-            CoachesFull
+            CoachesFull,
+            LocoFinishesOrClears
         }
 
         public enum RunAroundSide
@@ -478,6 +479,8 @@ namespace WaypointQueue
         public string WaitForTrainLocoId { get; set; } = string.Empty;
         public int WaitMinCarCount { get; set; } = 1;
         public string WaitCoachesOrLeaveAtTime { get; set; } = string.Empty;
+        public string WaitForSyncLocoId { get; set; } = string.Empty;
+        public bool WaitForSyncClearArea { get; set; }
         public bool StartConductorOnComplete { get; set; }
         public MowWorkCarAction MowAction { get; set; } = MowWorkCarAction.None;
         public int MowMaintainToClass { get; set; } = 0;
@@ -720,6 +723,8 @@ namespace WaypointQueue
             WaitForConductorLocoId = "";
             WaitForTrainLocoId = "";
             WaitCoachesOrLeaveAtTime = "";
+            WaitForSyncLocoId = "";
+            WaitForSyncClearArea = false;
         }
 
         /// <summary>
@@ -924,6 +929,8 @@ namespace WaypointQueue
                    (WaitForTrainLocoId ?? "") == (other.WaitForTrainLocoId ?? "") &&
                    WaitMinCarCount == other.WaitMinCarCount &&
                    (WaitCoachesOrLeaveAtTime ?? "") == (other.WaitCoachesOrLeaveAtTime ?? "") &&
+                   (WaitForSyncLocoId ?? "") == (other.WaitForSyncLocoId ?? "") &&
+                   WaitForSyncClearArea == other.WaitForSyncClearArea &&
                    StartConductorOnComplete == other.StartConductorOnComplete &&
                    MowAction == other.MowAction &&
                    MowMaintainToClass == other.MowMaintainToClass &&
@@ -1056,6 +1063,8 @@ namespace WaypointQueue
                 [ValueKeys.WaitForTrainLocoId] = Value.String(WaitForTrainLocoId ?? ""),
                 [ValueKeys.WaitMinCarCount] = Value.Int(WaitMinCarCount),
                 [ValueKeys.WaitCoachesOrLeaveAtTime] = Value.String(WaitCoachesOrLeaveAtTime ?? ""),
+                [ValueKeys.WaitForSyncLocoId] = Value.String(WaitForSyncLocoId ?? ""),
+                [ValueKeys.WaitForSyncClearArea] = Value.Bool(WaitForSyncClearArea),
                 [ValueKeys.StartConductorOnComplete] = Value.Bool(StartConductorOnComplete),
                 [ValueKeys.MowAction] = Value.Int((int)MowAction),
                 [ValueKeys.MowMaintainToClass] = Value.Int(MowMaintainToClass),
@@ -1348,6 +1357,10 @@ namespace WaypointQueue
                 waypoint.StationId = stationIdVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.StationTrackSpanId, out Value stationSpanVal) && !stationSpanVal.IsNull)
                 waypoint.StationTrackSpanId = stationSpanVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.WaitForSyncLocoId, out Value syncLocoVal) && !syncLocoVal.IsNull)
+                waypoint.WaitForSyncLocoId = syncLocoVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.WaitForSyncClearArea, out Value syncClearVal) && !syncClearVal.IsNull)
+                waypoint.WaitForSyncClearArea = syncClearVal.BoolValue;
 
             return waypoint;
         }
@@ -1431,6 +1444,8 @@ namespace WaypointQueue
             internal static string WaitForTrainLocoId = "wqp_wait_train_loco_id";
             internal static string WaitMinCarCount = "wqp_wait_min_car_count";
             internal static string WaitCoachesOrLeaveAtTime = "wqp_wait_coaches_leave_at";
+            internal static string WaitForSyncLocoId = "wqp_wait_sync_loco_id";
+            internal static string WaitForSyncClearArea = "wqp_wait_sync_clear_area";
             internal static string StartConductorOnComplete = "wqp_start_conductor_on_complete";
             internal static string MowAction = "wqp_mow_action";
             internal static string MowMaintainToClass = "wqp_mow_maintain_to_class";

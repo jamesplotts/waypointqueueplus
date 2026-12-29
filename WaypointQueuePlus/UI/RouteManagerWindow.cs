@@ -1,6 +1,7 @@
 ﻿using Game.Events;
 using Game.State;
 using Network;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -308,6 +309,7 @@ namespace WaypointQueue.UI
                         RebuildWithScrolls();
                     })).Width(140f);
                     List<DropdownMenu.RowData> dropdownOptions = [];
+                    dropdownOptions.Add(new DropdownMenu.RowData("Import route from JSON...", "Paste a shared route JSON from the clipboard"));
                     dropdownOptions.Add(new DropdownMenu.RowData("Load from disk", "Load routes from a file"));
                     dropdownOptions.Add(new DropdownMenu.RowData("Save to disk", "Save routes to a file"));
                     dropdownOptions.Add(new DropdownMenu.RowData("Delete all", "Delete all routes"));
@@ -316,12 +318,15 @@ namespace WaypointQueue.UI
                         switch (i)
                         {
                             case 0:
-                                _routeLoadSaveHelper.PromptToLoadRoutes();
+                                PromptImportJsonModal();
                                 break;
                             case 1:
-                                _routeLoadSaveHelper.PromptToSaveRoutes();
+                                _routeLoadSaveHelper.PromptToLoadRoutes();
                                 break;
                             case 2:
+                                _routeLoadSaveHelper.PromptToSaveRoutes();
+                                break;
+                            case 3:
                                 PromptDeleteAllModal();
                                 break;
                             default:
@@ -369,6 +374,7 @@ namespace WaypointQueue.UI
                             new("Overwrite from Loco", "Overwrites route with waypoints from current loco"),
                             new("Add from Loco", "Appends current loco waypoints to the end of the route"),
                             new("Copy to Loco", "Appends waypoints from this route to the current loco"),
+                            new("Copy route as JSON", "Copy this route as shareable JSON to the clipboard"),
                             new("Delete route", "Deletes this route")
                             ];
                         row.AddOptionsDropdown(options, (value =>
@@ -385,6 +391,9 @@ namespace WaypointQueue.UI
                                     AssignToSelectedLoco(route, append: true);
                                     break;
                                 case 3:
+                                    CopyRouteJsonToClipboard(route);
+                                    break;
+                                case 4:
                                     PromptDeleteModal(items);
                                     break;
                                 default:
@@ -649,6 +658,128 @@ namespace WaypointQueue.UI
                         }
                     }
                 });
+        }
+
+        private static void CopyRouteJsonToClipboard(RouteDefinition route)
+        {
+            if (route == null) return;
+            try
+            {
+                string json = JsonConvert.SerializeObject(route, Formatting.None);
+                GUIUtility.systemCopyBuffer = json;
+                Toast.Present($"Copied route \"{route.Name}\" ({route.Waypoints?.Count ?? 0} waypoints) to clipboard.");
+            }
+            catch (Exception ex)
+            {
+                Toast.Present($"Failed to export route: {ex.Message}");
+            }
+        }
+
+        private void PromptImportJsonModal()
+        {
+            string jsonText = GUIUtility.systemCopyBuffer ?? "";
+            if (!jsonText.TrimStart().StartsWith("{"))
+            {
+                jsonText = "";
+            }
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel("Import route from JSON", t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = TMPro.HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(6f);
+                builder.HStack(row =>
+                {
+                    row.AddLabel("Paste a shared route JSON below:");
+                    row.Spacer();
+                    row.AddButtonCompact("Paste clipboard", () =>
+                    {
+                        jsonText = GUIUtility.systemCopyBuffer ?? "";
+                        builder.Rebuild();
+                    });
+                });
+                builder.AddMultilineTextEditor(jsonText, "Paste route JSON here", v => jsonText = v ?? "", _ => { }).Height(200f);
+                builder.Spacer(10f);
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Import", () =>
+                    {
+                        if (TryImportRoutesFromJson(jsonText, out string firstImportedId, out int count, out string error))
+                        {
+                            if (!string.IsNullOrEmpty(firstImportedId))
+                                _selectedRouteId.Value = firstImportedId;
+                            RebuildWithScrolls();
+                            Toast.Present($"Imported {count} route{(count == 1 ? "" : "s")}.");
+                            dismiss();
+                        }
+                        else
+                        {
+                            Toast.Present($"Import failed: {error}");
+                        }
+                    });
+                });
+            }, false, 520);
+        }
+
+        private static bool TryImportRoutesFromJson(string json, out string firstId, out int count, out string error)
+        {
+            firstId = null;
+            count = 0;
+            error = null;
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                error = "JSON text is empty.";
+                return false;
+            }
+
+            try
+            {
+                List<RouteDefinition> parsed = [];
+                string trimmed = json.Trim();
+                if (trimmed.Contains("\"RouteDefinitions\""))
+                {
+                    var bundle = JsonConvert.DeserializeObject<RouteLoadSaveHelper.RouteDefinitionSaveState>(trimmed);
+                    if (bundle?.RouteDefinitions != null)
+                        parsed.AddRange(bundle.RouteDefinitions.Where(r => r != null));
+                }
+                else
+                {
+                    var single = JsonConvert.DeserializeObject<RouteDefinition>(trimmed);
+                    if (single != null)
+                        parsed.Add(single);
+                }
+
+                if (parsed.Count == 0)
+                {
+                    error = "No valid route found in JSON.";
+                    return false;
+                }
+
+                foreach (RouteDefinition r in parsed)
+                {
+                    r.Id = Guid.NewGuid().ToString();
+                    r.CreatedAt = DateTime.Now;
+                    r.UpdatedAt = DateTime.Now;
+                    r.Waypoints ??= [];
+                    foreach (ManagedWaypoint wp in r.Waypoints)
+                    {
+                        wp?.HandleMigration();
+                    }
+                    ModStateManager.Shared.SaveRoute(r);
+                    firstId ??= r.Id;
+                    count++;
+                }
+                return count > 0;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
         }
     }
 }

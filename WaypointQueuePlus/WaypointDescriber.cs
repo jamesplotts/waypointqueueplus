@@ -194,6 +194,14 @@ namespace WaypointQueue
                     return string.IsNullOrEmpty(waypoint.WaitCoachesOrLeaveAtTime)
                         ? "wait until coaches full"
                         : $"wait until coaches full (or {waypoint.WaitCoachesOrLeaveAtTime})";
+                case WaitType.LocoFinishesOrClears:
+                    string syncName = "locomotive";
+                    if (!string.IsNullOrEmpty(waypoint.WaitForSyncLocoId) && TrainController.Shared != null
+                        && TrainController.Shared.TryGetCarForId(waypoint.WaitForSyncLocoId, out Car syncCar))
+                        syncName = syncCar.Ident.ToString();
+                    return waypoint.WaitForSyncClearArea
+                        ? $"wait until {syncName} clears area"
+                        : $"wait until {syncName} finishes queue";
                 case WaitType.BrakePipeCharged:
                     return $"charge air to {waypoint.WaitBrakePipePsi} psi";
                 case WaitType.ConductorTrainPass:

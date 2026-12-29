@@ -8,6 +8,13 @@ using WaypointQueue.Model;
 
 namespace WaypointQueue
 {
+    public enum LocoPriority
+    {
+        Local = 0,
+        Manifest = 1,
+        Express = 2
+    }
+
     public class LocoWaypointState : IStorableProperty
     {
         [JsonProperty]
@@ -29,6 +36,7 @@ namespace WaypointQueue
         public bool? SmartSignals { get; set; }
         public string LastLeftCarId { get; set; } = string.Empty;
         public Dictionary<string, string> CutCarIdByWaypointId { get; set; } = [];
+        public LocoPriority Priority { get; set; } = LocoPriority.Manifest;
 
         [JsonIgnore]
         public BaseLocomotive Locomotive
@@ -84,6 +92,7 @@ namespace WaypointQueue
                 (LastLeftCarId ?? "") == (other.LastLeftCarId ?? "") &&
                 CutCarIdByWaypointId.Count == other.CutCarIdByWaypointId.Count &&
                 CutCarIdByWaypointId.All(kv => other.CutCarIdByWaypointId.TryGetValue(kv.Key, out string v) && v == kv.Value) &&
+                Priority == other.Priority &&
                 Waypoints.SequenceEqual(other.Waypoints);
         }
 
@@ -150,6 +159,10 @@ namespace WaypointQueue
                 dictionary[ValueKeys.CutCarIdByWaypointId] = Value.Dictionary(
                     CutCarIdByWaypointId.ToDictionary(kv => kv.Key, kv => Value.String(kv.Value ?? "")));
             }
+            if (Priority != LocoPriority.Manifest)
+            {
+                dictionary[ValueKeys.Priority] = Value.Int((int)Priority);
+            }
 
             return Value.Dictionary(dictionary.ToDictionary(k => k.Key, v => v.Value));
         }
@@ -199,6 +212,9 @@ namespace WaypointQueue
                 }
             }
 
+            if (dict.TryGetValue(ValueKeys.Priority, out Value prioVal) && !prioVal.IsNull)
+                state.Priority = (LocoPriority)Math.Max(0, Math.Min(2, prioVal.IntValue));
+
             return state;
         }
 
@@ -220,6 +236,7 @@ namespace WaypointQueue
             internal static readonly string SmartSignals = "wqp_smart_signals";
             internal static readonly string LastLeftCarId = "wqp_last_left_car_id";
             internal static readonly string CutCarIdByWaypointId = "wqp_cut_car_id_by_wp_id";
+            internal static readonly string Priority = "wqp_priority";
         }
     }
 }

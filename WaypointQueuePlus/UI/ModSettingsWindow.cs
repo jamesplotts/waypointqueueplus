@@ -234,6 +234,31 @@ namespace WaypointQueue.UI
                 row.Spacer(8f);
                 row.AddLabel("Draw connecting order line between map waypoint markers");
             });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.ShowConsistForecastStrip, (bool val) =>
+                {
+                    Settings.ShowConsistForecastStrip = val;
+                    Save();
+                    WaypointWindow.Shared?.RebuildIfVisible();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Show visual before -> after consist silhouette strips on coupling/cutting cards");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.EnablePickerLengthForecast, (bool val) =>
+                {
+                    Settings.EnablePickerLengthForecast = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Preview projected future consist length in the waypoint picker while Waypoints window is open");
+            });
         }
 
         private void BuildRoutingAndConductorSection(UIPanelBuilder builder)
@@ -283,6 +308,53 @@ namespace WaypointQueue.UI
                 });
                 row.Spacer(8f);
                 row.AddLabel("Smart ABS signals by default: pass red ABS interlocking signals when clear (never in CTC)");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.EnableWqpPriorityMeets, (bool val) =>
+                {
+                    Settings.EnableWqpPriorityMeets = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Priority WQP auto-meets: lower-priority WQP trains yield in passing sidings to oncoming higher-priority WQP trains");
+            });
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.EnableStuckTrainWatchdog, (bool val) =>
+                {
+                    Settings.EnableStuckTrainWatchdog = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Stuck-train watchdog: flag [STUCK] and notify if a moving WQP train sits at 0 mph too long");
+            });
+
+            if (Settings.EnableStuckTrainWatchdog)
+            {
+                builder.Spacer(4f);
+                builder.AddLabel("Stuck-train watchdog timeout (game minutes at 0 mph)");
+                builder.AddSliderQuantized(
+                    () => Settings.StuckTrainMinutes,
+                    () => $"{Settings.StuckTrainMinutes} min",
+                    val => { Settings.StuckTrainMinutes = (int)val; Save(); },
+                    increment: 2, minValue: 2, maxValue: 30);
+            }
+
+            builder.Spacer(8f);
+            builder.HStack(row =>
+            {
+                row.AddToggle(() => Settings.AutoDimHeadlightsWhenWaiting, (bool val) =>
+                {
+                    Settings.AutoDimHeadlightsWhenWaiting = val;
+                    Save();
+                });
+                row.Spacer(8f);
+                row.AddLabel("Auto-dim/off locomotive headlights during extended waits (30+ min / overnight) and restore when moving");
             });
 
             builder.Spacer(12f);

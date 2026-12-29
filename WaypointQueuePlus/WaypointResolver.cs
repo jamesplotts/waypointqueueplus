@@ -718,6 +718,11 @@ namespace WaypointQueue
                 return TryEndWaitingCoachesFull(wp);
             }
 
+            if (wp.WaitMode == ManagedWaypoint.WaitType.LocoFinishesOrClears)
+            {
+                return TryEndWaitingLocoSync(wp);
+            }
+
             if (TimeWeather.Now.TotalSeconds >= wp.WaitUntilGameTotalSeconds)
             {
                 ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} done waiting");
@@ -906,7 +911,7 @@ namespace WaypointQueue
 
         private bool TryBeginWaiting(ManagedWaypoint wp)
         {
-            return wp.WillWait && (
+            bool began = wp.WillWait && (
                 TryBeginWaitingDuration(wp)
                 || TryBeginWaitingUntilTime(wp)
                 || TryBeginWaitingUntilMorningOrTomorrow(wp)
@@ -917,8 +922,85 @@ namespace WaypointQueue
                 || TryBeginWaitingBrakePipeCharged(wp)
                 || TryBeginWaitingMinCarCount(wp)
                 || TryBeginWaitingCoachesFull(wp)
+                || TryBeginWaitingLocoSync(wp)
                 || TryBeginWaitingTrainPass(wp)
                 || TryBeginWaitingConductorTrainPass(wp));
+
+            if (began)
+            {
+                HeadlightAutomationService.OnWaitState(wp.Locomotive, wp);
+            }
+            return began;
+        }
+
+        private const float SyncClearAreaDistanceMeters = 250f;
+
+        private bool TryBeginWaitingLocoSync(ManagedWaypoint wp)
+        {
+            if (wp.WaitMode != ManagedWaypoint.WaitType.LocoFinishesOrClears)
+                return false;
+            if (string.IsNullOrEmpty(wp.WaitForSyncLocoId) || wp.Locomotive == null)
+                return false;
+            if (IsLocoSyncSatisfied(wp, out string statusText))
+                return false;
+
+            wp.StatusLabel = statusText;
+            wp.CurrentlyWaiting = true;
+            ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident}: {statusText}");
+            WaypointQueueController.Shared.UpdateWaypoint(wp);
+            return true;
+        }
+
+        private bool TryEndWaitingLocoSync(ManagedWaypoint wp)
+        {
+            if (IsLocoSyncSatisfied(wp, out string statusText))
+            {
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident}: sync wait satisfied");
+                _lastWaitLabelUpdateByWpId.Remove(wp.Id);
+                wp.FinishWaiting();
+                WaypointQueueController.Shared.UpdateWaypoint(wp);
+                return true;
+            }
+            UpdateWaitStatusLabelThrottled(wp, statusText);
+            return false;
+        }
+
+        private static bool IsLocoSyncSatisfied(ManagedWaypoint wp, out string waitingStatus)
+        {
+            waitingStatus = "Waiting for locomotive";
+            if (string.IsNullOrEmpty(wp.WaitForSyncLocoId) || TrainController.Shared == null)
+                return true;
+
+            if (!TrainController.Shared.TryGetCarForId(wp.WaitForSyncLocoId, out Car targetCar) || targetCar == null || targetCar.IsInBardo)
+                return true;
+
+            string targetName = targetCar.Ident.ToString();
+
+            if (wp.WaitForSyncClearArea)
+            {
+                Vector3 wpPos = wp.TryResolveLocation(out Location loc) ? loc.GetPosition() : wp.Locomotive.LocationF.GetPosition();
+                float minDist = float.MaxValue;
+                foreach (Car c in targetCar.EnumerateCoupled())
+                {
+                    float d = Vector3.Distance(c.LocationF.GetPosition(), wpPos);
+                    if (d < minDist) minDist = d;
+                }
+                if (minDist >= SyncClearAreaDistanceMeters)
+                    return true;
+                waitingStatus = $"Waiting for {targetName} to clear ({minDist:0} m / {SyncClearAreaDistanceMeters:0} m)";
+                return false;
+            }
+
+            // Wait until target locomotive's WQP queue finishes (is empty)
+            if (State.ModStateManager.Shared == null)
+                return true;
+
+            LocoWaypointState otherState = State.ModStateManager.Shared.GetLocoWaypointState(wp.WaitForSyncLocoId);
+            if (otherState == null || otherState.Waypoints == null || otherState.Waypoints.Count == 0)
+                return true;
+
+            waitingStatus = $"Waiting for {targetName} to finish ({otherState.Waypoints.Count} left)";
+            return false;
         }
 
         private bool TryBeginWaitingCoachesFull(ManagedWaypoint wp)

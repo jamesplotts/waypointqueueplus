@@ -30,6 +30,7 @@ namespace WaypointQueue.Services
             public HashSet<TrackSegment> SidingSegments;
             public double StartedAtGameSeconds;
             public bool ArrivedInSiding;
+            public bool IsWqpPriorityMeet;
         }
 
         private const float CheckEverySeconds = 3f;
@@ -74,16 +75,17 @@ namespace WaypointQueue.Services
 
         /// <summary>
         /// Called each queue tick for an active, unpaused, non-conducted WQP locomotive.
-        /// Returns true if the locomotive is currently yielding to a Conductor train (caller should skip normal resolution).
+        /// Coordinates both Conductor meets and priority-based WQP-to-WQP auto-meets.
+        /// Returns true if the locomotive is currently yielding (caller should skip normal resolution).
         /// </summary>
         public bool TickYield(LocoWaypointState state, AutoEngineerOrdersHelper ordersHelper)
         {
-            if (state?.Locomotive == null || !ConductorBridge.IsConductorLoaded)
+            if (state?.Locomotive == null)
                 return false;
 
             BaseLocomotive loco = state.Locomotive;
 
-            // If currently yielding, monitor until the Conductor train clears.
+            // If currently yielding, monitor until the opposing train clears.
             if (_activeYields.TryGetValue(loco.id, out ActiveYield active))
             {
                 bool shouldRelease = false;
@@ -92,10 +94,20 @@ namespace WaypointQueue.Services
                 TrainController.Shared.TryGetCarForId(active.ConductorLocoId, out Car otherCar);
                 BaseLocomotive otherLoco = otherCar as BaseLocomotive;
 
-                if (otherLoco == null || otherLoco.IsInBardo || !ConductorBridge.IsActivelyConducted(otherLoco))
+                if (otherLoco == null || otherLoco.IsInBardo)
+                {
+                    shouldRelease = true;
+                    releaseReason = "opposing train gone";
+                }
+                else if (!active.IsWqpPriorityMeet && !ConductorBridge.IsActivelyConducted(otherLoco))
                 {
                     shouldRelease = true;
                     releaseReason = "Conductor train stopped";
+                }
+                else if (active.IsWqpPriorityMeet && !IsActiveWqpTrain(otherLoco))
+                {
+                    shouldRelease = true;
+                    releaseReason = $"{active.ConductorName} finished or paused";
                 }
                 else if (HasPassedSiding(otherLoco, active.SidingSegments))
                 {
@@ -136,9 +148,12 @@ namespace WaypointQueue.Services
                 return true;
             }
 
-            // Not currently yielding — check if YieldToConductor is enabled for this train.
-            bool wantYield = state.YieldToConductor ?? ModLocator.Settings.YieldToConductorByDefault;
-            if (!wantYield || state.Waypoints.Count == 0 || !_aeService.HasActiveWaypoint(ordersHelper))
+            if (state.Waypoints.Count == 0 || !_aeService.HasActiveWaypoint(ordersHelper))
+                return false;
+
+            bool wantConductorYield = ConductorBridge.IsConductorLoaded && (state.YieldToConductor ?? ModLocator.Settings.YieldToConductorByDefault);
+            bool wantWqpPriorityYield = ModLocator.Settings.EnableWqpPriorityMeets && state.Priority < LocoPriority.Express;
+            if (!wantConductorYield && !wantWqpPriorityYield)
                 return false;
 
             float now = Time.realtimeSinceStartup;
@@ -148,13 +163,102 @@ namespace WaypointQueue.Services
 
             try
             {
-                return TryInitiateYield(loco, state, ordersHelper);
+                if (wantConductorYield && TryInitiateYield(loco, state, ordersHelper))
+                    return true;
+                if (wantWqpPriorityYield && TryInitiateWqpPriorityYield(loco, state, ordersHelper))
+                    return true;
+                return false;
             }
             catch (Exception ex)
             {
                 ModLocator.Loader?.LogDebug($"ConductorMeetService error for {loco.Ident}: {ex.Message}");
                 return false;
             }
+        }
+
+        private bool IsActiveWqpTrain(BaseLocomotive other)
+        {
+            if (other == null || State.ModStateManager.Shared == null) return false;
+            if (!State.ModStateManager.Shared.LocoWaypointStates.TryGetValue(other.id, out var st)) return false;
+            return !st.IsPaused && st.UnresolvedWaypoint != null && _aeService.HasActiveWaypoint(_aeService.GetOrdersHelper(other));
+        }
+
+        private bool TryInitiateWqpPriorityYield(BaseLocomotive loco, LocoWaypointState state, AutoEngineerOrdersHelper ordersHelper)
+        {
+            if (State.ModStateManager.Shared == null) return false;
+
+            var ourSteps = _routeAdvisor.GetRemainingSteps(loco);
+            if (ourSteps == null || ourSteps.Count < 2)
+                return false;
+
+            var ourSegs = ExtractForwardSegments(ourSteps, LookAheadMeters);
+            if (ourSegs.Count < 2)
+                return false;
+
+            var train = loco.EnumerateCoupled().ToList();
+            float trainLen = AutoEngineerPlanner.CalculateTotalLength(train);
+            var mine = new HashSet<Car>(train);
+
+            foreach (LocoWaypointState otherState in State.ModStateManager.Shared.LocoWaypointStates.Values)
+            {
+                if (otherState == null || otherState.LocomotiveId == loco.id || otherState.IsPaused || otherState.UnresolvedWaypoint == null)
+                    continue;
+                if (otherState.Priority <= state.Priority)
+                    continue;
+
+                BaseLocomotive other = otherState.Locomotive;
+                if (other == null || other.IsInBardo || mine.Contains(other))
+                    continue;
+                if (IsYielding(other.id))
+                    continue;
+                if (!_aeService.HasActiveWaypoint(_aeService.GetOrdersHelper(other)))
+                    continue;
+
+                if (_cooldownByLocoId.TryGetValue(loco.id, out var cd) && cd.otherId == other.id && TimeWeather.Now.TotalSeconds < cd.until)
+                    continue;
+
+                var theirSteps = _routeAdvisor.GetRemainingSteps(other);
+                if (theirSteps == null || theirSteps.Count < 2)
+                    continue;
+
+                var theirSegs = ExtractForwardSegments(theirSteps, LookAheadMeters);
+                if (theirSegs.Count == 0)
+                    continue;
+
+                if (!AreOpposing(ourSegs, theirSegs))
+                    continue;
+
+                var theirSegSet = new HashSet<TrackSegment>(theirSegs.Select(l => l.seg));
+
+                if (TryFindPassingSidingAhead(Graph.Shared, ourSegs, theirSegSet, trainLen, out Location spot, out HashSet<TrackSegment> sidingSegs, out string where))
+                {
+                    var active = new ActiveYield
+                    {
+                        ConductorLocoId = other.id,
+                        ConductorName = other.DisplayName,
+                        Where = where,
+                        SpotLocationString = Graph.LocationToString(spot),
+                        SidingSegments = sidingSegs,
+                        StartedAtGameSeconds = TimeWeather.Now.TotalSeconds,
+                        ArrivedInSiding = false,
+                        IsWqpPriorityMeet = true,
+                    };
+                    _activeYields[loco.id] = active;
+
+                    if (state.UnresolvedWaypoint != null)
+                    {
+                        state.UnresolvedWaypoint.StatusLabel = $"Yielding to {other.DisplayName} ({otherState.Priority}) at {where}";
+                        WaypointQueueController.Shared.UpdateWaypoint(state.UnresolvedWaypoint);
+                    }
+
+                    _aeService.SendToWaypoint(ordersHelper, spot);
+                    ModLocator.Loader?.Log($"WQP Priority Meet: {loco.Ident} ({state.Priority}) yielding to {other.DisplayName} ({otherState.Priority}) at {where}.");
+                    Console.Log($"Waypoint Queue Plus: {loco.DisplayName} taking siding at {where} for higher-priority {other.DisplayName}.");
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool TryInitiateYield(BaseLocomotive loco, LocoWaypointState state, AutoEngineerOrdersHelper ordersHelper)

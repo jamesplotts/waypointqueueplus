@@ -98,6 +98,24 @@ namespace WaypointQueue.Settings
         // Automatically pass red ABS interlocking signals when the way ahead is clear of active trains (never in CTC mode)
         public bool SmartSignalsByDefault = false;
 
+        // Show visual before -> after consist silhouette strips on coupling/cutting waypoint cards
+        public bool ShowConsistForecastStrip = true;
+
+        // Preview projected future consist length in the AE waypoint picker while the Waypoints window is open
+        public bool EnablePickerLengthForecast = true;
+
+        // Automatically yield lower-priority WQP trains into passing sidings for oncoming higher-priority WQP trains
+        public bool EnableWqpPriorityMeets = true;
+
+        // Flag active WQP trains that remain at 0 mph for too long while not intentionally waiting
+        public bool EnableStuckTrainWatchdog = true;
+
+        // Game minutes an active non-waiting WQP train may stand at 0 mph before flagging [STUCK]
+        public int StuckTrainMinutes = 8;
+
+        // Dim/extinguish locomotive headlights during extended waits and restore when moving
+        public bool AutoDimHeadlightsWhenWaiting = false;
+
         // Default target brake-pipe pressure (psi) for "Wait until brake pipe charged"
         public int DefaultTargetBrakePipePsi = 65;
 

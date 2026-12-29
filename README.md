@@ -56,6 +56,24 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.0 (2026-12-28)
+- **Multi-Train Dispatching & Coordination:**
+  - **Active Fleet / Dispatcher Overview tab (`Fleet (N)`):** Switch between **Queue** and **Fleet** at the top of the Waypoints window to see every active locomotive at once (priority tier, waypoint count, live AE status, trip ETA, `[Paused]` / `[Yielding]` / `[Waiting]` / `[STUCK]` / `[ERR]` badges) with inline **Open**, **Jump**, **Pause / Start**, and **Skip** controls.
+  - **Priority-based WQP-to-WQP Auto-Meets:** Assign each locomotive a priority tier (**Express**, **Manifest**, or **Local / MoW**) from the `⋯` menu (preserved on Copy/Paste and saved routes). Lower-priority WQP trains automatically take passing sidings for oncoming higher-priority WQP trains on single track, then resume once clear.
+  - **Train-to-train sync wait (`Until another loco finishes / clears`):** Hold at a waypoint until a chosen locomotive either finishes its queue or moves at least 250 m clear of the area — ideal for coordinating road trains and yard switchers.
+  - **Stuck-train watchdog:** Automatically flags `[STUCK]` (with a notice and toast showing the AE planner reason) if a moving, non-waiting WQP locomotive sits at 0 mph for longer than the configured timeout (default 8 game minutes, adjustable in Settings).
+- **Smarter Local Freight & Switching Workflows:**
+  - **One-click `+ Pickup` (Ready-to-Pull Car Scanner):** Companion to `+ Deliver` that scans industry and interchange tracks for cars with completed or outbound waybills (filterable by status and target area), queues couple-and-pull stops nearest-first (single stop or **`Add All`**), with 1-click switching between Deliver and Pickup.
+  - **Pre-flight queue validator:** Automatically flags amber `⚠` warnings on cards and in the header before you click **Start** — catches empty cuts, turntable steps with cars still coupled, missing cut/couple/sync targets, and low fuel (`<25%`) with no refuel stop queued.
+  - **Track ghost preview on card hover:** Hovering any waypoint card header draws a translucent native track ribbon showing the projected train footprint at that waypoint.
+  - **One-click Quick Job Builder (`Quick Job…`):** Build a complete repeating **Freight Shuttle (Load ↔ Unload)**, **Passenger Shuttle (Station A ↔ B)**, or **MoW Work Loop (Work ↔ Supply)** — with optional `<50%` conditional refuel stop — in one modal.
+- **Usability & Quality-of-Life Polish:**
+  - **Click card header to expand/collapse** and **color-coded action badges** (`[Couple]`, `[Cut]`, `[Wait]`, `[Refuel]`, `[Turn]`, `[Station]`, `[MoW]`, `[Run-Around]`) on collapsed cards.
+  - **Undo / Redo (`↶` / `↷`)** for queue edits (depth 20 per locomotive, including **Delete all**).
+  - **Shareable Route JSON (`Copy route as JSON` / `Import route from JSON…`):** Export any saved route to the clipboard and import shared routes in `RouteManagerWindow`.
+  - **Flip arriving end:** Reverse which end of the train leads into a waypoint right from the card's `⋯` menu without re-picking on track.
+  - **Total queue distance & rough ETA** in the pinned header, **Auto-dim/off headlights during extended waits** (opt-in setting), and independent Settings toggles for Consist Forecast strips, Picker Length Forecast, Priority Meets, and Stuck-Train Watchdog.
+
 ### 0.8.0 (2026-12-28)
 - **Visual Consist Forecast & Future-Length Waypoint Picker:**
   - **Visual consist strip (`before → after`):** Waypoints with coupling, uncoupling, or run-around orders now display a compact color-coded silhouette strip right on the card (engines, tenders, boxcars, hoppers, tanks, flats, gondolas, coaches, cabooses colored by destination town; faded = left behind, amber underline = newly coupled, red arrow = problem, with a detailed hover tooltip listing every car from front to rear).

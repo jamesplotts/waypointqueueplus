@@ -27,6 +27,7 @@ namespace WaypointQueue
         internal WaypointPreviewer WaypointPreviewer { get; private set; }
         internal QueueOverlayController QueueOverlayController { get; private set; }
         internal MapWaypointIndicators MapWaypointIndicators { get; private set; }
+        internal TrackGhostPreviewer TrackGhostPreviewer { get; private set; }
 
         internal ServiceProvider ServiceProvider { get; private set; }
 
@@ -94,6 +95,7 @@ namespace WaypointQueue
                 WaypointPreviewer = waypointQueueGO.AddComponent<WaypointPreviewer>();
                 QueueOverlayController = waypointQueueGO.AddComponent<QueueOverlayController>();
                 MapWaypointIndicators = waypointQueueGO.AddComponent<MapWaypointIndicators>();
+                TrackGhostPreviewer = waypointQueueGO.AddComponent<TrackGhostPreviewer>();
 
                 QueueStorageGO = new GameObject(QueueStorageGOName);
                 RouteStorageGO = new GameObject(RouteStorageGOName);
@@ -146,6 +148,10 @@ namespace WaypointQueue
 
             ServiceProvider.AddSingleton<SmartSignalService>(new SmartSignalService());
 
+            ServiceProvider.AddSingleton<StuckWatchdogService>(new StuckWatchdogService());
+
+            ServiceProvider.AddSingleton<QueueUndoService>(new QueueUndoService());
+
             ServiceProvider.AddSingleton<CouplingService>(new CouplingService(
                 ServiceProvider.GetService<ICarService>(),
                 ServiceProvider.GetService<AutoEngineerService>(),
@@ -178,6 +184,7 @@ namespace WaypointQueue
             ConsistSilhouettes.Reset();
             ConsistForecastService.InvalidateCache();
             PassengerService.ResetCache();
+            HeadlightAutomationService.ClearAll();
 
             Services.SwitchClaimRegistry.Clear();
             Patches.PatchWaypointQueueHudButton.Cleanup();
