@@ -207,16 +207,44 @@ namespace WaypointQueue.Services
                         if (near >= bestNear) continue;
 
                         bestNear = near;
-                        List<float?> sameDir = ahead.All(d => d.HasValue)
-                            ? ahead
-                            : (back != null && back.All(d => d.HasValue) ? back : null);
 
-                        int farIdx = sameDir != null
-                            ? sameDir.IndexOf(sameDir.Max())
-                            : reachable.OrderByDescending(c => c.Distance.Value).First().Index;
+                        if (ends.Count == 2 && reachable.Count == 1)
+                        {
+                            // One end of the span is reachable (the open entry end) and the opposite
+                            // end is blocked (e.g. standing cars already occupy the far half of the
+                            // interchange/siding). Target the deepest clear spot in front of the
+                            // standing cars with bodySide pointing back toward the open entry switch,
+                            // never at the entry switch pointing into the standing cars!
+                            Location openEnd = reachable[0].Location;
+                            Location blockedEnd = ends[1 - reachable[0].Index];
+                            Location deepest = FindDeepestOpenSpot(locomotive, span, openEnd, blockedEnd);
+                            best = deepest;
+                            if (Graph.Shared.GetDistanceBetweenClose(deepest, openEnd) < 1f)
+                            {
+                                // Track is full right up to openEnd: set bestOther outward past openEnd
+                                // (away from blockedEnd) so the locomotive stays on the open switch side.
+                                TrackSegment.End inward = ComputeBodySide(openEnd, blockedEnd);
+                                TrackSegment.End outward = inward == TrackSegment.End.A ? TrackSegment.End.B : TrackSegment.End.A;
+                                bestOther = Graph.Shared.Current.LocationByMoving(WaypointPose.IntoBody(openEnd, outward), 10f, false, true).Clamped();
+                            }
+                            else
+                            {
+                                bestOther = openEnd;
+                            }
+                        }
+                        else
+                        {
+                            List<float?> sameDir = ahead.All(d => d.HasValue)
+                                ? ahead
+                                : (back != null && back.All(d => d.HasValue) ? back : null);
 
-                        best = ends[farIdx];
-                        bestOther = ends.Count > 1 ? ends[1 - farIdx] : (Location?)null;
+                            int farIdx = sameDir != null
+                                ? sameDir.IndexOf(sameDir.Max())
+                                : reachable.OrderByDescending(c => c.Distance.Value).First().Index;
+
+                            best = ends[farIdx];
+                            bestOther = ends.Count > 1 ? ends[1 - farIdx] : (Location?)null;
+                        }
                     }
 
                     if (best.HasValue && best.Value.IsValid)
@@ -266,6 +294,95 @@ namespace WaypointQueue.Services
             }
 
             return (fallbackSpan.lower ?? fallbackSpan.upper).Value.Clamped();
+        }
+
+        private const float StandingCarClearanceMeters = 4.0f;
+
+        /// <summary>
+        /// When one end of a TrackSpan is open (entry switch) and the opposite end is blocked by
+        /// standing cars (e.g. a partially full interchange or industry track), finds the deepest
+        /// clear location just short of the nearest standing car so delivered cars spot cleanly
+        /// against the existing cut while the locomotive remains on the open switch end.
+        /// </summary>
+        private static Location FindDeepestOpenSpot(BaseLocomotive locomotive, TrackSpan span, Location openEnd, Location blockedEnd)
+        {
+            Graph graph = Graph.Shared;
+            TrainController tc = TrainController.Shared;
+            if (graph == null || tc == null || span == null)
+                return openEnd;
+
+            try
+            {
+                var view = graph.Current;
+                HashSet<Car> ownCars = locomotive != null ? [.. locomotive.EnumerateCoupled()] : [];
+                List<Car> onSpan = [];
+                tc.GetCarsOnSpan(span, onSpan);
+                onSpan.RemoveAll(c => c == null || ownCars.Contains(c));
+
+                Vector3 openPos = graph.GetPosition(openEnd);
+
+                if (onSpan.Count > 0)
+                {
+                    Location? closestMark = null;
+                    float closestDist = float.MaxValue;
+
+                    // Prefer uncoupled outer couplers of the standing cut facing the open end
+                    foreach (bool uncoupledOnly in new[] { true, false })
+                    {
+                        foreach (Car car in onSpan)
+                        {
+                            foreach (Car.End end in new[] { Car.End.F, Car.End.R })
+                            {
+                                if (uncoupledOnly && car[car.EndToLogical(end)].IsCoupled)
+                                    continue;
+                                Location mark = PosedWaypoint.CouplerMark(view, car, end);
+                                float d = Vector3.Distance(graph.GetPosition(mark), openPos);
+                                if (d < closestDist)
+                                {
+                                    closestDist = d;
+                                    closestMark = mark;
+                                }
+                            }
+                        }
+                        if (closestMark.HasValue)
+                            break;
+                    }
+
+                    if (closestMark.HasValue && closestDist > StandingCarClearanceMeters + 1f)
+                    {
+                        Location mark = closestMark.Value;
+                        // Ensure moving +StandingCarClearanceMeters along mark moves TOWARD openEnd
+                        Location stepFwd = view.LocationByMoving(mark, StandingCarClearanceMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Clamped();
+                        Location stepBack = view.LocationByMoving(mark.Flipped(), StandingCarClearanceMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Clamped();
+                        Location chosen = Vector3.Distance(graph.GetPosition(stepFwd), openPos) <= Vector3.Distance(graph.GetPosition(stepBack), openPos)
+                            ? stepFwd
+                            : stepBack;
+                        if (chosen.IsValid)
+                            return chosen;
+                    }
+                }
+                else
+                {
+                    // No cars on the span itself (e.g. obstacle is just past blockedEnd); back off slightly from blockedEnd toward openEnd
+                    Vector3 blockedPos = graph.GetPosition(blockedEnd);
+                    if (Vector3.Distance(openPos, blockedPos) > StandingCarClearanceMeters + 2f)
+                    {
+                        Location stepA = view.LocationByMoving(blockedEnd, StandingCarClearanceMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Clamped();
+                        Location stepB = view.LocationByMoving(blockedEnd.Flipped(), StandingCarClearanceMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Clamped();
+                        Location chosen = Vector3.Distance(graph.GetPosition(stepA), openPos) <= Vector3.Distance(graph.GetPosition(stepB), openPos)
+                            ? stepA
+                            : stepB;
+                        if (chosen.IsValid)
+                            return chosen;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                ModLocator.Loader?.LogDebug($"FindDeepestOpenSpot fallback: {e.Message}");
+            }
+
+            return openEnd;
         }
 
         private static List<float?> RouteDistances(BaseLocomotive locomotive, List<Car> cars, float length, bool forward, List<Location> locations)
@@ -342,18 +459,34 @@ namespace WaypointQueue.Services
                         if (atA || atB)
                         {
                             TrackSegment.End bodySide = ComputeBodySide(resolvedTarget, otherEnd);
+                            WaypointEnd carsEnd = atA ? WaypointEnd.A : WaypointEnd.B;
+                            BodyToward bodyToward = WaypointPose.ToBodyToward(bodySide);
+                            var view = Graph.Shared.Current;
+
                             PlacementPlan plan = PosedWaypoint.Plan(
                                 locomotive,
-                                Graph.Shared.Current,
+                                view,
                                 resolvedTarget,
                                 null,
-                                atA ? WaypointEnd.A : WaypointEnd.B,
-                                WaypointPose.ToBodyToward(bodySide));
+                                carsEnd,
+                                bodyToward);
 
                             if (plan.IsPlanned && plan.Waypoint.HasValue)
                             {
                                 isPosed = true;
                                 return plan.Waypoint.Value;
+                            }
+
+                            // PosedWaypoint.Plan only checks Orders.Forward; also try !Orders.Forward
+                            // so deliveries can reverse into an occupied siding/interchange with the
+                            // cars leading and the locomotive staying on the open switch end.
+                            bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+                            float length = AutoEngineerPlanner.CalculateTotalLength(consist);
+                            OrderWaypoint posedCandidate = PosedWaypoint.Order(locomotive, view, resolvedTarget, carsEnd, bodyToward, null, null, null);
+                            if (AutoEngineerPlanner.TryPlanRoute(locomotive, consist, length, !forward, posedCandidate, view, out _, out _, out _, out _, out _))
+                            {
+                                isPosed = true;
+                                return posedCandidate;
                             }
                         }
                     }

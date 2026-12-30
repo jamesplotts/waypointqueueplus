@@ -68,6 +68,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
   - `TurntableRunner` now checks **both** starting directions (`Forward` and `!Forward`) when planning entry onto the bridge (previously `PosedWaypoint.Plan` only checked `Orders.Forward`, causing immediate failure when a car sat on the direct forward path and reversing out to a bypass was required).
   - Ranks **all** turntable leads (preferring unoccupied leads first, testing both near and deeper lead points), automatically falls back to an unposed **`Approaching`** step onto the lead when a direct posed bridge route through a busy yard can't be planned, and switches to alternate leads if the first lead is blocked instead of failing immediately.
 
+- **Fixed `+ Deliver` & `+ Track` orientation on partially occupied tracks (e.g. Sylva Interchange):**
+  - When standing cars occupy one end of an interchange or industry track, `PickFarEndTarget` now targets the deepest open spot (`4 m` clear of the nearest standing car) with `BodyToward` pointing back toward the **open entry switch** (testing both starting directions so the locomotive pushes the delivered cars in against the standing cut and stays on the open switch end instead of trapping itself behind them).
+
 ### 0.9.3 (2026-12-30)
 - **Wait until loaded / unloaded reliability & configurable timeouts:**
   - Changed the default **Wait until loaded/unloaded/repaired stall timeout** to **Never (wait forever)** so trains never abort or leave early during slow industry loading (configurable `Never` or `2–24 game hrs` in **WQP Settings → Routing & Conductor**).
