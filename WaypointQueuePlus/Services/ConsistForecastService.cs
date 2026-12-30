@@ -127,6 +127,34 @@ namespace WaypointQueue.Services
             return cars;
         }
 
+        /// <summary>
+        /// Returns the projected consist (in Car.LogicalEnd.A order) arriving at the specified waypoint
+        /// after simulating all earlier waypoints in the locomotive's queue.
+        /// </summary>
+        internal static List<Car> GetProjectedConsistBefore(BaseLocomotive locomotive, string beforeWaypointId)
+        {
+            if (locomotive == null) return null;
+            if (string.IsNullOrEmpty(beforeWaypointId) || ModStateManager.Shared == null)
+                return [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locomotive.id);
+            if (state == null || state.Waypoints == null || state.Waypoints.Count == 0)
+                return [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+
+            int idx = state.Waypoints.FindIndex(w => w != null && w.Id == beforeWaypointId);
+            if (idx <= 0)
+                return [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+
+            List<ManagedWaypoint> prior = state.Waypoints.Take(idx).ToList();
+            ForecastRun run = Run(locomotive, prior);
+            List<Car> cars = run.FinalTrain.Where(c => c.Car != null).Select(c => c.Car).ToList();
+            if (run.FrontAtB) cars.Reverse();
+            if (cars.Count == 0 || !cars.Contains(locomotive))
+                return [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+
+            return cars;
+        }
+
         internal static ForecastRun Run(BaseLocomotive locomotive, IList<ManagedWaypoint> waypoints)
         {
             var run = new ForecastRun();

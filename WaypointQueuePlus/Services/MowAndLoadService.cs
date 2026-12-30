@@ -27,7 +27,7 @@ namespace WaypointQueue.Services
 
         internal readonly struct LoadProgress
         {
-            public LoadProgress(int full, int empty, int filled, int emptied, int total, float totalFill)
+            public LoadProgress(int full, int empty, int filled, int emptied, int total, float totalFill, int activeWaybillAtDest)
             {
                 Full = full;
                 Empty = empty;
@@ -35,6 +35,7 @@ namespace WaypointQueue.Services
                 Emptied = emptied;
                 Total = total;
                 TotalFill = totalFill;
+                ActiveWaybillAtDest = activeWaybillAtDest;
             }
 
             public int Full { get; }
@@ -43,6 +44,7 @@ namespace WaypointQueue.Services
             public int Emptied { get; }
             public int Total { get; }
             public float TotalFill { get; }
+            public int ActiveWaybillAtDest { get; }
 
             public bool AllFull => Full >= Total;
             public bool AllEmpty => Empty >= Total;
@@ -101,24 +103,37 @@ namespace WaypointQueue.Services
             int filled = 0;
             int emptied = 0;
             int total = 0;
+            int activeWaybillAtDest = 0;
             float totalFill = 0f;
 
             foreach (Car car in locomotive.EnumerateCoupled())
             {
-                if (!IsLoadableCar(car))
+                if (car == null || car is BaseLocomotive || car.CarType.IsTender)
                     continue;
 
-                float share = GetCarFillShare(car);
                 bool atDest = IsAtDestination(car);
-                total++;
-                totalFill += share;
-                if (share >= FullShare) filled++;
-                if (share <= EmptyShare) emptied++;
-                if (share >= FullShare && !atDest) full++;
-                if (share <= EmptyShare && !atDest) empty++;
+                bool hasActiveWaybill = car.Waybill.HasValue && !car.Waybill.Value.Completed;
+
+                if (IsLoadableCar(car))
+                {
+                    float share = GetCarFillShare(car);
+                    total++;
+                    totalFill += share;
+                    if (share >= FullShare) filled++;
+                    if (share <= EmptyShare) emptied++;
+                    if (share >= FullShare && !atDest) full++;
+                    if (share <= EmptyShare && !atDest) empty++;
+                    if (atDest && hasActiveWaybill) activeWaybillAtDest++;
+                }
+                else if (car.CarType.IsFreight && atDest)
+                {
+                    // Boxcars / non-LoadSlots freight cars spotted at an industry still load/unload via OpsController
+                    total++;
+                    if (hasActiveWaybill) activeWaybillAtDest++;
+                }
             }
 
-            return new LoadProgress(full, empty, filled, emptied, total, totalFill);
+            return new LoadProgress(full, empty, filled, emptied, total, totalFill, activeWaybillAtDest);
         }
 
         internal static string FormatLoadProgress(BaseLocomotive locomotive, bool unloading)

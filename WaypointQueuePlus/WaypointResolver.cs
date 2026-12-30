@@ -50,9 +50,7 @@ namespace WaypointQueue
             public readonly Dictionary<string, float> PrevDistByLocoId = [];
         }
 
-        private const double LoadStallGameSeconds = 2 * 60 * 60;
         private const double CoachesIdleGameSeconds = 60 * 60;
-        private const double NoWaybillGameSeconds = 30 * 60;
         private const float LoadProgressEpsilon = 0.001f;
         private const float MowSettleRealSeconds = 2.5f;
         private const float TrainPassApproachMeters = 1500f;
@@ -762,19 +760,25 @@ namespace WaypointQueue
                 tracked = (load.TotalFill, nowGame);
                 _loadWaitStateByWpId[wp.Id] = tracked;
             }
-            else if ((unloading ? load.AllEmptied : load.AllFilled) && nowGame - tracked.lastProgressGameSec > NoWaybillGameSeconds)
+            else if (load.ActiveWaybillAtDest == 0
+                && (unloading ? load.AllEmptied : load.AllFilled)
+                && ModLocator.Settings != null
+                && ModLocator.Settings.NoWaybillGraceMinutes > 0
+                && nowGame - tracked.lastProgressGameSec > ModLocator.Settings.NoWaybillGraceMinutes * 60.0)
             {
-                // MoW supply cars (and any car the industry does not give a new waybill) reach 100%/0%
-                // without changing waybill; advance cleanly after 30 game minutes.
-                Toast.Present($"{wp.Locomotive.DisplayName}: cars are {(unloading ? "empty" : "full")} (no new waybill) — continuing", ToastPosition.Bottom);
-                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} finished {(unloading ? "unloading" : "loading")} without new waybill (MoW/no-waybill fallback)");
+                // MoW supply cars (and cars with no active waybill at their destination) reach 100%/0%
+                // without receiving a new waybill; advance cleanly after the configured grace period.
+                Toast.Present($"{wp.Locomotive.DisplayName}: cars are {(unloading ? "empty" : "full")} (no active waybill) — continuing", ToastPosition.Bottom);
+                ModLocator.Loader.Log($"Loco {wp.Locomotive.Ident} finished {(unloading ? "unloading" : "loading")} without active waybill (MoW/no-waybill grace)");
                 _loadWaitStateByWpId.Remove(wp.Id);
                 _lastWaitLabelUpdateByWpId.Remove(wp.Id);
                 wp.FinishWaiting();
                 WaypointQueueController.Shared.UpdateWaypoint(wp);
                 return true;
             }
-            else if (nowGame - tracked.lastProgressGameSec > LoadStallGameSeconds)
+            else if (ModLocator.Settings != null
+                && ModLocator.Settings.LoadWaitStallTimeoutHours > 0
+                && nowGame - tracked.lastProgressGameSec > ModLocator.Settings.LoadWaitStallTimeoutHours * 3600.0)
             {
                 int waiting = unloading ? load.Total - load.Empty : load.Total - load.Full;
                 _loadWaitStateByWpId.Remove(wp.Id);
@@ -814,7 +818,9 @@ namespace WaypointQueue
                 tracked = (progress.ConditionSum, nowGame);
                 _repairWaitStateByWpId[wp.Id] = tracked;
             }
-            else if (nowGame - tracked.lastProgressGameSec > LoadStallGameSeconds)
+            else if (ModLocator.Settings != null
+                && ModLocator.Settings.LoadWaitStallTimeoutHours > 0
+                && nowGame - tracked.lastProgressGameSec > ModLocator.Settings.LoadWaitStallTimeoutHours * 3600.0)
             {
                 int waiting = progress.Total - progress.Repaired;
                 _repairWaitStateByWpId.Remove(wp.Id);

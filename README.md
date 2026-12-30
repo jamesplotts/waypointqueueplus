@@ -56,6 +56,21 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.3 (2026-12-30)
+- **Wait until loaded / unloaded reliability & configurable timeouts:**
+  - Changed the default **Wait until loaded/unloaded/repaired stall timeout** to **Never (wait forever)** so trains never abort or leave early during slow industry loading (configurable `Never` or `2–24 game hrs` in **WQP Settings → Routing & Conductor**).
+  - Restricted the **MoW / no-waybill grace time** (`Never` or `10–120 game min`, default `30 min`) so it *only* applies when no car still has an active uncompleted waybill at its destination — freight trains waiting on industry waybills will never leave early.
+  - Added support for boxcars / non-`LoadSlots` freight cars spotted at industries when using **Wait until loaded / unloaded**.
+- **Far-end track targeting for `+ Track`, `+ Deliver`, and `Quick Job`:**
+  - Industry tracks added via **`+ Track`**, **`+ Deliver`**, and **`Quick Job`** now target the **far end** of the destination track span (computed via route distance, with dead-end bumper preference) instead of stopping in the middle of the track.
+  - **`+ Deliver`** now plans posed waypoints placing the delivering cars all the way to the far end of the destination track with the locomotive toward the open end.
+- **Deduplicated `+ Track` list & wider modal dropdowns:**
+  - **`+ Track`** and **`Quick Job`** now enumerate enabled reachable physical tracks via `Industry.TrackDisplayables` grouped by `TrackSpan`, eliminating duplicate off-map Interchange contract entries (e.g. one clean `Sylva Interchange` instead of repeated `Sylva Interchange to <Customer>` rows).
+  - Widened **`+ Track`** (`640 px`), **`+ Deliver`** (`620 px`), **`+ Pickup`** (`620 px`), **`Quick Job`** (`620 px`), **`+ Reconnect`** (`600 px`), and **Add Station** (`580 px`) modals with tighter field label widths so dropdown entries aren't clipped.
+- **Fixed `Adjust waypoint` / `Insert waypoint` footprint preview & `Esc` cancel:**
+  - `WaypointPicker` now draws the **full consist** (projected consist arriving at that waypoint when length forecast is enabled, or current coupled consist — not just locomotive & tender), respects the locomotive's actual arrival direction (`DeriveNaturalPose`), orients chevrons accurately on locomotives/tenders only, and preserves footprints across switches.
+  - Registered `GameInput.EscapeHandler.Transient` while picking/adjusting a waypoint so pressing **`Esc`** cleanly cancels waypoint placement without opening the pause menu.
+
 ### 0.9.2 (2026-12-29)
 - **Fixed clipped `+ Refuel` dropdown labels:** Widened the **Add refuel stop** modal (`480 → 580 px`), moved the **Locate** button to the bottom button row so the Loader dropdown gets the full width, and shortened loader labels (e.g. `Bryson Water (by coal, W) · 227 ft`) so distances and landmark hints are never cut off by the dropdown scrollbar.
 

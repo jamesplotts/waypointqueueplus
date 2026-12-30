@@ -777,7 +777,11 @@ namespace WaypointQueue
 
         internal void AddWaybillDeliveryWaypoint(BaseLocomotive loco, WaybillDeliveryOption option, bool uncoupleCars)
         {
-            if (loco == null || option == null || !option.TargetLocation.IsValid)
+            if (loco == null || option == null)
+                return;
+
+            OrderWaypoint orderWpt = WaybillDeliveryService.PlanDeliveryOrder(loco, option, out Location resolvedTarget, out bool isPosed);
+            if (!resolvedTarget.IsValid)
                 return;
 
             var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
@@ -794,11 +798,10 @@ namespace WaypointQueue
                 state.IsPaused = false;
             bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
 
-            var orderWpt = new OrderWaypoint(Graph.LocationToString(option.TargetLocation.Clamped()), null);
             ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
             {
                 StopAtWaypoint = true,
-                SmartDeadEndEntrance = option.IsDeadEnd,
+                SmartDeadEndEntrance = option.IsDeadEnd && !isPosed,
                 Name = uncoupleCars
                     ? $"Deliver {option.CarCount} to {option.TrackName}"
                     : option.TrackName
@@ -809,7 +812,7 @@ namespace WaypointQueue
                 waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
                 waypoint.UncoupleDestinationId = option.PositionId;
                 waypoint.DestinationSearchText = option.TrackName;
-                waypoint.CountUncoupledFromNearestToWaypoint = option.IsDeadEnd;
+                waypoint.CountUncoupledFromNearestToWaypoint = isPosed || option.IsDeadEnd;
             }
 
             state.Waypoints.Add(waypoint);
@@ -821,7 +824,7 @@ namespace WaypointQueue
 
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
             ConsistForecastService.InvalidateCache();
-            ModLocator.Loader.Log($"WQP: added waybill delivery ({option.TrackName}, {option.CarCount} cars, uncouple={uncoupleCars}, deadEnd={option.IsDeadEnd}) for {loco.Ident}");
+            ModLocator.Loader.Log($"WQP: added waybill delivery ({option.TrackName}, {option.CarCount} cars, uncouple={uncoupleCars}, posed={isPosed}, deadEnd={option.IsDeadEnd}) for {loco.Ident}");
             RestartCoroutine();
         }
 
@@ -1823,6 +1826,14 @@ namespace WaypointQueue
                     SendToFirstWaypoint(state, ordersHelper);
                 }
             }
+        }
+
+        public void AddIndustryTrackWaypoint(BaseLocomotive loco, IEnumerable<TrackSpan> spans, string name = null)
+        {
+            if (loco == null || spans == null) return;
+            Location target = WaybillDeliveryService.PickFarEndTarget(loco, spans, out _);
+            if (!target.IsValid) return;
+            AddLocationWaypoint(loco, target, name);
         }
 
         public void AddLocationWaypoint(BaseLocomotive loco, Location loc, string name = null)

@@ -119,6 +119,12 @@ namespace WaypointQueue.Settings
         // Default target brake-pipe pressure (psi) for "Wait until brake pipe charged"
         public int DefaultTargetBrakePipePsi = 65;
 
+        // Game hours without progress before "Wait until loaded/unloaded/repaired" pauses with a stall error (0 = wait indefinitely)
+        public int LoadWaitStallTimeoutHours = 0;
+
+        // Game minutes to wait after cars with NO active waybill (e.g. MoW supply cars) physically reach full/empty (0 = wait indefinitely)
+        public int NoWaybillGraceMinutes = 30;
+
         // Connect air by default when coupling
         public bool ConnectAirByDefault = true;
 

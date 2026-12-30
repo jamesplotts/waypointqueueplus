@@ -69,6 +69,8 @@ namespace WaypointQueue.UI
 
         private string _routeSummary;
         private bool _isPicking;
+        private bool _escapeRegistered;
+        private bool _isCancelling;
 
         private int _poseIndex;
         private WaypointPoseOption _naturalPose;
@@ -87,6 +89,8 @@ namespace WaypointQueue.UI
         private readonly List<JunctionTurn> _recordedTurns = new List<JunctionTurn>();
 
         private readonly List<float> _carLengths = new List<float>();
+        private readonly List<bool> _carChevrons = new List<bool>();
+        private readonly List<bool> _carReversePath = new List<bool>();
         private readonly List<List<Location>> _carFootprints = new List<List<Location>>();
         private readonly List<string> _footprintTokens = new List<string>();
 
@@ -96,6 +100,8 @@ namespace WaypointQueue.UI
         private PlacementOutcome _poseOutcome;
 
         private int _footprintBuiltForPose = -1;
+        private TrackSegment.End _footprintBuiltForNearSide;
+        private float _footprintBuiltForTrainLen = -1f;
         private PlacementOutcome _footprintBuiltForOutcome;
         private Location _footprintBuiltFor;
 
@@ -142,6 +148,11 @@ namespace WaypointQueue.UI
 
         private void OnDisable()
         {
+            if (_escapeRegistered)
+            {
+                GameInput.UnregisterEscapeHandler(GameInput.EscapeHandler.Transient);
+                _escapeRegistered = false;
+            }
             DestroyPreviewOverlay();
             ClearFootprint();
         }
@@ -246,7 +257,7 @@ namespace WaypointQueue.UI
             }
             _currentCarInfo = null;
             _poseIndex = 0;
-            _poseChosen = true;
+            _poseChosen = _locomotive == null;
             _poseKnown = true;
             _routePreviewLastCost = 0f;
             _routePreviewTarget = Location.Invalid;
@@ -278,11 +289,13 @@ namespace WaypointQueue.UI
             }
 
             _isPicking = true;
+            GameInput.RegisterEscapeHandler(GameInput.EscapeHandler.Transient, DidEscape);
+            _escapeRegistered = true;
         }
 
         private string PromptText()
         {
-            return "<sprite name=\"MouseLeft\"> Track to Set Waypoint  ·  [Space] Change Orientation";
+            return "<sprite name=\"MouseLeft\"> Track to Set Waypoint  ·  [Space] Change Orientation  ·  [Esc] Cancel";
         }
 
         private bool CanSelectLocation(Location _)
@@ -383,11 +396,13 @@ namespace WaypointQueue.UI
             _recordedTurns.Clear();
             if (_poseKnown)
             {
+                TrackSegment.End nearSide = NearSideFor(location);
+                DetermineTrainLength(nearSide);
                 // Record the turns the body crosses, following the previewed route's turns when it
                 // matches this mark and pose, otherwise the switches as currently lined (null).
                 // An empty list here would mean "no turns allowed", so every switch under the
                 // train would fail.
-                placement = CurrentPose.DerivePlacement(_graph, location, NearSideFor(location), _trainLength, null, _recordedTurns, null, null, RoutePlacementFor(location));
+                placement = CurrentPose.DerivePlacement(_graph, location, nearSide, _trainLength, null, _recordedTurns, null, null, RoutePlacementFor(location));
             }
 
             bool routeRefused = _routeRefused && _routePreviewDisplayed.Equals(location, 1f);
@@ -462,7 +477,7 @@ namespace WaypointQueue.UI
             TrackSegment.End nearSide = NearSideFor(targetLocation);
             List<JunctionTurn> list = new List<JunctionTurn>();
             RecordAnswer(targetLocation, DeriveNaturalPose(targetLocation, coupleToCarId, nearSide, list));
-            _poseKnown = _poseChosen || _answerNamedPose;
+            _poseKnown = true;
             bool isPlanned = false;
 
             if (_locomotive != null)
@@ -574,7 +589,7 @@ namespace WaypointQueue.UI
 
             _coupleBodySide = (_currentCarInfo.HasValue ? new TrackSegment.End?(PosedWaypoint.CouplerBodySide(location)) : null);
             TrackSegment.End nearSide = NearSideFor(location);
-            _poseKnown = _poseChosen || (flag && _answerNamedPose);
+            _poseKnown = true;
             if (!PoseIsAllowed(CurrentPose, nearSide))
             {
                 _poseIndex = WaypointPoseCycle.Next(_poseIndex, (WaypointPoseOption option) => PoseIsAllowed(option, nearSide));
@@ -721,11 +736,33 @@ namespace WaypointQueue.UI
             _onWaypointInsert(addedWaypoint, _routeId);
         }
 
+        private bool DidEscape()
+        {
+            if (!_isPicking)
+                return false;
+
+            Cancel();
+            return true;
+        }
+
         public void Cancel()
         {
-            if (_isPicking)
+            if (!_isPicking || _isCancelling)
+                return;
+
+            _isCancelling = true;
+            try
             {
                 TrackLocationPicker.Shared.Cancel();
+            }
+            finally
+            {
+                if (_isPicking || _escapeRegistered)
+                {
+                    ShowMessage(_cancelMessage);
+                    Cleanup();
+                }
+                _isCancelling = false;
             }
         }
 
@@ -737,6 +774,11 @@ namespace WaypointQueue.UI
 
         private void Cleanup()
         {
+            if (_escapeRegistered)
+            {
+                GameInput.UnregisterEscapeHandler(GameInput.EscapeHandler.Transient);
+                _escapeRegistered = false;
+            }
             _waypoint = null;
             _locomotive = null;
             _forRoute = false;
@@ -750,64 +792,69 @@ namespace WaypointQueue.UI
             _currentCarInfo = null;
             _hoverLocation = null;
             _nearSideResolved = false;
-            _waypointMarker.gameObject.SetActive(value: false);
+            if (_waypointMarker != null)
+            {
+                _waypointMarker.gameObject.SetActive(value: false);
+            }
             _dontSnapToCars = [];
         }
 
-        private void DetermineTrainLength()
+        private void DetermineTrainLength(TrackSegment.End nearSide)
         {
             _carLengths.Clear();
+            _carChevrons.Clear();
+            _carReversePath.Clear();
+
             if (_locomotive == null)
             {
                 _trainLength = 13f;
                 _carLengths.Add(13f);
+                _carChevrons.Add(true);
+                _carReversePath.Add(true);
+                return;
             }
-            else
+
+            List<Car> consistA = null;
+            if (ModLocator.Settings == null || ModLocator.Settings.EnablePickerLengthForecast)
             {
-                List<Car> adjacentLocos = GetAdjacentLocomotivesOrTenders(_locomotive);
-                foreach (var car in adjacentLocos)
-                {
-                    _carLengths.Add(car.carLength);
-                }
-                _trainLength = AutoEngineerPlanner.CalculateTotalLength(adjacentLocos);
+                consistA = ConsistForecastService.GetProjectedConsistBefore(_locomotive, _waypoint?.Id);
             }
-        }
-
-        private static List<Car> GetAdjacentLocomotivesOrTenders(Car locomotive)
-        {
-            List<Car> adjacentLocos = [];
-
-            Car currentCar = locomotive;
-            while (currentCar.TryGetAdjacentCar(Car.LogicalEnd.A, out Car nextCar))
+            if (consistA == null || consistA.Count == 0)
             {
-                if (nextCar.CarType.IsLocomotive || nextCar.CarType.IsTender)
-                {
-                    adjacentLocos.Add(nextCar);
-                    currentCar = nextCar;
-                }
-                else
-                {
-                    break;
-                }
+                consistA = [.. _locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
             }
-
-            adjacentLocos.Add(locomotive);
-
-            currentCar = locomotive;
-            while (currentCar.TryGetAdjacentCar(Car.LogicalEnd.B, out Car nextCar))
+            if (consistA.Count == 0)
             {
-                if (nextCar.CarType.IsLocomotive || nextCar.CarType.IsTender)
-                {
-                    adjacentLocos.Add(nextCar);
-                    currentCar = nextCar;
-                }
-                else
-                {
-                    break;
-                }
+                consistA.Add(_locomotive);
             }
 
-            return adjacentLocos;
+            bool locoFrontAtB = _locomotive.EndToLogical(Car.End.F) == Car.LogicalEnd.B;
+            List<Car> frontToRear = new List<Car>(consistA);
+            if (locoFrontAtB)
+            {
+                frontToRear.Reverse();
+            }
+
+            var (arrivingEnd, _) = CurrentPose.ToOrderFields(_locomotive, nearSide);
+            WaypointEnd locoRearEnd = locoFrontAtB ? WaypointEnd.A : WaypointEnd.B;
+            bool frontAtMark = arrivingEnd != locoRearEnd;
+
+            List<Car> orderedFromMark = frontAtMark
+                ? frontToRear
+                : [.. System.Linq.Enumerable.Reverse(frontToRear)];
+
+            foreach (Car car in orderedFromMark)
+            {
+                _carLengths.Add(car.carLength);
+                bool showChevron = car.CarType.IsLocomotive || car.CarType.IsTender;
+                _carChevrons.Add(showChevron);
+                bool sameFacingAsLoco = !car.CarType.IsLocomotive
+                    || ((car.EndToLogical(Car.End.F) == Car.LogicalEnd.B) == locoFrontAtB);
+                bool reversePath = frontAtMark ? sameFacingAsLoco : !sameFacingAsLoco;
+                _carReversePath.Add(reversePath);
+            }
+
+            _trainLength = AutoEngineerPlanner.CalculateTotalLength(orderedFromMark);
         }
 
 
@@ -846,21 +893,48 @@ namespace WaypointQueue.UI
                 return;
             }
 
-            DetermineTrainLength();
-            IReadOnlyList<JunctionTurn> readOnlyList = [];
-            PlacementResult placementResult = CurrentPose.DerivePlacement(Graph.Shared.Current, location, NearSideFor(location), _trainLength, null, null, _carLengths, _carFootprints, readOnlyList);
+            TrackSegment.End nearSide = NearSideFor(location);
+            DetermineTrainLength(nearSide);
+            PlacementResult placementResult = CurrentPose.DerivePlacement(
+                Graph.Shared.Current,
+                location,
+                nearSide,
+                _trainLength,
+                null,
+                null,
+                _carLengths,
+                _carFootprints,
+                RoutePlacementFor(location));
             _poseFits = placementResult.IsComplete;
             _poseOutcome = placementResult.Outcome;
-            if (_footprintTokens.Count != _carLengths.Count || _footprintBuiltForPose != _poseIndex || _footprintBuiltForOutcome != placementResult.Outcome || _graph.GetDistanceBetweenClose(_footprintBuiltFor, location) >= 0.5f)
+
+            if (_footprintTokens.Count != _carLengths.Count
+                || _footprintBuiltForPose != _poseIndex
+                || _footprintBuiltForNearSide != nearSide
+                || Math.Abs(_footprintBuiltForTrainLen - _trainLength) > 0.1f
+                || _footprintBuiltForOutcome != placementResult.Outcome
+                || _graph.GetDistanceBetweenClose(_footprintBuiltFor, location) >= 0.5f)
             {
                 _footprintBuiltFor = location;
                 _footprintBuiltForPose = _poseIndex;
+                _footprintBuiltForNearSide = nearSide;
+                _footprintBuiltForTrainLen = _trainLength;
                 _footprintBuiltForOutcome = placementResult.Outcome;
                 SyncFootprintTokens(shared);
                 for (int i = 0; i < _footprintTokens.Count; i++)
                 {
-                    shared.UpdatePath(_footprintTokens[i], _carFootprints[i]);
-                    shared.SetDirectional(_footprintTokens[i], true);
+                    List<Location> path = i < _carFootprints.Count ? _carFootprints[i] : null;
+                    if (path != null && path.Count > 1 && i < _carReversePath.Count && _carReversePath[i])
+                    {
+                        List<Location> reversed = new List<Location>(path.Count);
+                        for (int k = path.Count - 1; k >= 0; k--)
+                        {
+                            reversed.Add(path[k].Flipped());
+                        }
+                        path = reversed;
+                    }
+                    shared.UpdatePath(_footprintTokens[i], path ?? new List<Location>());
+                    shared.SetDirectional(_footprintTokens[i], i < _carChevrons.Count && _carChevrons[i]);
                 }
             }
 
@@ -901,7 +975,10 @@ namespace WaypointQueue.UI
 
             _footprintTokens.Clear();
             _carLengths.Clear();
+            _carChevrons.Clear();
+            _carReversePath.Clear();
             _footprintBuiltForPose = -1;
+            _footprintBuiltForTrainLen = -1f;
         }
 
         private void SyncFootprintTokens(SegmentIndicatorController indicators)

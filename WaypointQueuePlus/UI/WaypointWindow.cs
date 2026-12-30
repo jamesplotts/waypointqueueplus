@@ -2955,7 +2955,15 @@ namespace WaypointQueue.UI
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsLoaded || waypoint.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
             {
-                builder.AddLabel("<size=82%><color=#9a9a9a>Waits for freight/MoW cars to fill or empty. Auto-completes after 30 game min if no new waybill is issued (MoW).</color></size>");
+                int stallHrs = ModLocator.Settings?.LoadWaitStallTimeoutHours ?? 0;
+                string stallText = stallHrs <= 0
+                    ? "waits indefinitely until finished"
+                    : $"pauses if stalled for {stallHrs} game hrs";
+                int noWbMin = ModLocator.Settings?.NoWaybillGraceMinutes ?? 30;
+                string noWbText = noWbMin <= 0
+                    ? "no-waybill grace off"
+                    : $"MoW/no-waybill grace {noWbMin} min";
+                builder.AddLabel($"<size=82%><color=#9a9a9a>Waits until all cars are loaded/unloaded ({stallText}; {noWbText}). Adjustable in WQP Settings.</color></size>");
             }
 
             if (waypoint.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
@@ -4019,6 +4027,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 105f;
                 builder.AddLabel($"Deliver waybills — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4028,7 +4037,7 @@ namespace WaypointQueue.UI
 
                 builder.AddField("Destination", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
                 builder.AddField("Uncouple cars", builder.AddToggle(() => uncoupleCars, val => uncoupleCars = val));
-                builder.AddLabel("<size=82%><color=#9a9a9a>Automatically sets destination-track uncoupling and smart dead-end entrance where needed. Sorted nearest first.</color></size>");
+                builder.AddLabel("<size=82%><color=#9a9a9a>Targets the far end of the destination track, automatically configures destination-track uncoupling, and pushes cars cleanly onto spurs. Sorted nearest first.</color></size>");
                 builder.Spacer(12f);
 
                 builder.AlertButtons(btns =>
@@ -4058,7 +4067,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 520);
+            }, false, 620);
         }
 
         private void PresentAddStationModal(BaseLocomotive loco)
@@ -4086,6 +4095,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 115f;
                 builder.AddLabel($"Add passenger station — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4168,37 +4178,37 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 500);
+            }, false, 580);
         }
 
         private void PresentAddIndustryTrackModal(BaseLocomotive loco)
         {
             Vector3 locoPos = loco.LocationF.GetPosition();
 
-            var industryItems = OpsController.Shared.AllIndustryComponents
-                .Where(c => c != null && !c.Identifier.EndsWith(".formula", StringComparison.OrdinalIgnoreCase) && c.TrackSpans != null && c.TrackSpans.Any(s => s != null && s.IsValid && s.lower.HasValue))
-                .Select(c =>
-                {
-                    var span = c.TrackSpans.First(s => s != null && s.IsValid && s.lower.HasValue);
-                    var midLoc = Track.Graph.Shared.LocationByMoving(span.lower.Value, span.Length * 0.5f, false, true);
-                    string area = OpsController.Shared.ClosestAreaForGamePosition(midLoc.GetPosition())?.name ?? "";
-                    float dist = Vector3.Distance(locoPos, midLoc.GetPosition());
-                    string name = c.DisplayName ?? c.Identifier;
-                    string baseLabel = string.IsNullOrEmpty(area) || name.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
-                        ? name
-                        : $"{area} — {name}";
-                    string display = $"{baseLabel} ({RouteAdvisorService.FormatDistance(dist)})";
-                    return (IsStation: false, Station: (PassengerStop)null, Component: c, Location: midLoc, Distance: dist, Display: display, SearchText: $"{area} {name}");
-                });
+            var industryItems = WaybillDeliveryService.GetIndustryTrackChoices(loco)
+                .Select(c => (
+                    IsStation: false,
+                    Station: (PassengerStop)null,
+                    Track: c,
+                    Distance: c.DistanceMeters,
+                    Display: c.DisplayLabel,
+                    SearchText: c.SearchText
+                ));
 
             var stationItems = PassengerService.GetAvailableStations(loco)
                 .Select(s =>
                 {
                     Vector3 center = PassengerService.GetStopCenter(s);
                     float dist = Vector3.Distance(locoPos, center);
-                    Location loc = PassengerService.GetFallbackStopLocation(s);
                     string display = $"[Station] {s.DisplayName} ({RouteAdvisorService.FormatDistance(dist)})";
-                    return (IsStation: true, Station: s, Component: (IndustryComponent)null, Location: loc, Distance: dist, Display: display, SearchText: $"station {s.DisplayName}");
+                    return (
+                        IsStation: true,
+                        Station: s,
+                        Track: (IndustryTrackChoice)null,
+                        Distance: dist,
+                        Display: display,
+                        SearchText: $"station {s.DisplayName}"
+                    );
                 });
 
             var allTracks = stationItems.Concat(industryItems).OrderBy(t => t.Distance).ToList();
@@ -4212,7 +4222,7 @@ namespace WaypointQueue.UI
 
             void ApplyFilter()
             {
-                IEnumerable<(bool IsStation, PassengerStop Station, IndustryComponent Component, Track.Location Location, float Distance, string Display, string SearchText)> seq = allTracks;
+                IEnumerable<(bool IsStation, PassengerStop Station, IndustryTrackChoice Track, float Distance, string Display, string SearchText)> seq = allTracks;
                 if (typeFilter == 1) seq = seq.Where(t => t.IsStation);
                 else if (typeFilter == 2) seq = seq.Where(t => !t.IsStation);
                 if (!string.IsNullOrWhiteSpace(filter))
@@ -4227,6 +4237,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 90f;
                 builder.AddLabel($"Add track or station — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4250,6 +4261,7 @@ namespace WaypointQueue.UI
 
                 builder.VStack(panel =>
                 {
+                    panel.FieldLabelWidth = 90f;
                     listPanel = panel;
                     if (filtered.Count == 0)
                     {
@@ -4298,14 +4310,14 @@ namespace WaypointQueue.UI
                                 : "";
                             WaypointQueueController.Shared.AddStationWaypoint(loco, chosen.Station, spanId, waitCoachesFull, "");
                         }
-                        else
+                        else if (chosen.Track != null)
                         {
-                            WaypointQueueController.Shared.AddLocationWaypoint(loco, chosen.Location, chosen.Component.DisplayName);
+                            WaypointQueueController.Shared.AddIndustryTrackWaypoint(loco, chosen.Track.Spans, chosen.Track.DisplayName);
                         }
                         dismiss();
                     });
                 });
-            }, false, 520);
+            }, false, 640);
         }
 
         private void BuildViewModeTabs(UIPanelBuilder builder, int activeFleetCount)
@@ -4504,6 +4516,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 95f;
                 builder.AddLabel($"Pick up ready cars — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4569,7 +4582,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     }).Disable(options.Count == 0);
                 });
-            }, false, 540);
+            }, false, 620);
         }
 
         private void PresentQuickJobModal(BaseLocomotive loco)
@@ -4579,20 +4592,7 @@ namespace WaypointQueue.UI
             bool includeRefuel = false;
             int refuelIdx = 0;
 
-            Vector3 locoPos = loco.LocationF.GetPosition();
-            var tracks = OpsController.Shared.AllIndustryComponents
-                .Where(c => c != null && !c.Identifier.EndsWith(".formula", StringComparison.OrdinalIgnoreCase) && c.TrackSpans != null && c.TrackSpans.Any(s => s != null && s.IsValid && s.lower.HasValue))
-                .Select(c =>
-                {
-                    var span = c.TrackSpans.First(s => s != null && s.IsValid && s.lower.HasValue);
-                    var mid = Graph.Shared.LocationByMoving(span.lower.Value, span.Length * 0.5f, false, true).Clamped();
-                    string area = OpsController.Shared.ClosestAreaForGamePosition(mid.GetPosition())?.name ?? "";
-                    string name = c.DisplayName ?? c.Identifier;
-                    string label = string.IsNullOrEmpty(area) || name.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0 ? name : $"{area} — {name}";
-                    return (Component: c, Location: mid, Label: label, Dist: Vector3.Distance(locoPos, mid.GetPosition()));
-                })
-                .OrderBy(t => t.Dist)
-                .ToList();
+            var tracks = WaybillDeliveryService.GetIndustryTrackChoices(loco);
 
             var stations = PassengerService.GetAvailableStations(loco);
             var refuelStops = ModLocator.ServiceProvider.GetService<RefuelService>()?.GetAvailableRefuelStops(loco) ?? [];
@@ -4606,6 +4606,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 130f;
                 builder.AddLabel($"Quick Job Builder — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4627,7 +4628,7 @@ namespace WaypointQueue.UI
                     }
                     else
                     {
-                        var tLabels = tracks.Select(t => t.Label).ToList();
+                        var tLabels = tracks.Select(t => t.DisplayLabel).ToList();
                         builder.AddField("Load track", builder.AddDropdown(tLabels, trackAIdx, i => trackAIdx = i));
                         builder.AddField("Unload track", builder.AddDropdown(tLabels, trackBIdx, i => trackBIdx = i));
                     }
@@ -4654,7 +4655,7 @@ namespace WaypointQueue.UI
                     }
                     else
                     {
-                        var tLabels = tracks.Select(t => t.Label).ToList();
+                        var tLabels = tracks.Select(t => t.DisplayLabel).ToList();
                         builder.AddField("Work zone track", builder.AddDropdown(tLabels, trackAIdx, i => trackAIdx = i));
                         builder.AddField("Supply loader", builder.AddDropdown(tLabels, trackBIdx, i => trackBIdx = i));
                         builder.AddField("Maintain to class", builder.AddDropdown(["Keep current", "Class 1", "Class 2", "Class 3", "Class 4", "Class 5"], mowClass, i => mowClass = i));
@@ -4685,25 +4686,30 @@ namespace WaypointQueue.UI
                         {
                             var loadT = tracks[trackAIdx];
                             var unloadT = tracks[trackBIdx];
-                            var wpLoad = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(loadT.Location), null))
+                            Location loadLoc = WaybillDeliveryService.PickFarEndTarget(loco, loadT.Spans, out _);
+                            Location unloadLoc = WaybillDeliveryService.PickFarEndTarget(loco, unloadT.Spans, out _);
+                            if (loadLoc.IsValid && unloadLoc.IsValid)
                             {
-                                Name = $"Load at {loadT.Component.DisplayName}",
-                                StopAtWaypoint = true,
-                                WillWait = true,
-                                WaitMode = ManagedWaypoint.WaitType.CarsLoaded,
-                                SmartDeadEndEntrance = SmartSwitchingService.IsDeadEndTrack(loadT.Location.segment)
-                            };
-                            var wpUnload = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(unloadT.Location), null))
-                            {
-                                Name = $"Unload at {unloadT.Component.DisplayName}",
-                                StopAtWaypoint = true,
-                                WillWait = true,
-                                WaitMode = ManagedWaypoint.WaitType.CarsUnloaded,
-                                SmartDeadEndEntrance = SmartSwitchingService.IsDeadEndTrack(unloadT.Location.segment)
-                            };
-                            built.Add(wpLoad);
-                            built.Add(wpUnload);
-                            prio = LocoPriority.Manifest;
+                                var wpLoad = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(loadLoc), null))
+                                {
+                                    Name = $"Load at {loadT.DisplayName}",
+                                    StopAtWaypoint = true,
+                                    WillWait = true,
+                                    WaitMode = ManagedWaypoint.WaitType.CarsLoaded,
+                                    SmartDeadEndEntrance = loadT.IsDeadEnd
+                                };
+                                var wpUnload = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(unloadLoc), null))
+                                {
+                                    Name = $"Unload at {unloadT.DisplayName}",
+                                    StopAtWaypoint = true,
+                                    WillWait = true,
+                                    WaitMode = ManagedWaypoint.WaitType.CarsUnloaded,
+                                    SmartDeadEndEntrance = unloadT.IsDeadEnd
+                                };
+                                built.Add(wpLoad);
+                                built.Add(wpUnload);
+                                prio = LocoPriority.Manifest;
+                            }
                         }
                         else if (jobType == 1 && stations.Count >= 2)
                         {
@@ -4726,28 +4732,33 @@ namespace WaypointQueue.UI
                         {
                             var workT = tracks[trackAIdx];
                             var supplyT = tracks[trackBIdx];
-                            var wpWork = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(workT.Location), null))
+                            Location workLoc = WaybillDeliveryService.PickFarEndTarget(loco, workT.Spans, out _);
+                            Location supplyLoc = WaybillDeliveryService.PickFarEndTarget(loco, supplyT.Spans, out _);
+                            if (workLoc.IsValid && supplyLoc.IsValid)
                             {
-                                Name = $"MoW work at {workT.Component.DisplayName}",
-                                StopAtWaypoint = true,
-                                MowAction = ManagedWaypoint.MowWorkCarAction.Enable,
-                                MowMaintainToClass = mowClass,
-                                WillWait = true,
-                                WaitMode = ManagedWaypoint.WaitType.MowWorkDone,
-                                MowContinueIfOutOfMaterials = true
-                            };
-                            var wpSupply = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(supplyT.Location), null))
-                            {
-                                Name = $"Reload MoW at {supplyT.Component.DisplayName}",
-                                StopAtWaypoint = true,
-                                MowAction = ManagedWaypoint.MowWorkCarAction.Disable,
-                                WillWait = true,
-                                WaitMode = ManagedWaypoint.WaitType.CarsLoaded,
-                                SmartDeadEndEntrance = SmartSwitchingService.IsDeadEndTrack(supplyT.Location.segment)
-                            };
-                            built.Add(wpWork);
-                            built.Add(wpSupply);
-                            prio = LocoPriority.Local;
+                                var wpWork = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(workLoc), null))
+                                {
+                                    Name = $"MoW work at {workT.DisplayName}",
+                                    StopAtWaypoint = true,
+                                    MowAction = ManagedWaypoint.MowWorkCarAction.Enable,
+                                    MowMaintainToClass = mowClass,
+                                    WillWait = true,
+                                    WaitMode = ManagedWaypoint.WaitType.MowWorkDone,
+                                    MowContinueIfOutOfMaterials = true
+                                };
+                                var wpSupply = new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(supplyLoc), null))
+                                {
+                                    Name = $"Reload MoW at {supplyT.DisplayName}",
+                                    StopAtWaypoint = true,
+                                    MowAction = ManagedWaypoint.MowWorkCarAction.Disable,
+                                    WillWait = true,
+                                    WaitMode = ManagedWaypoint.WaitType.CarsLoaded,
+                                    SmartDeadEndEntrance = supplyT.IsDeadEnd
+                                };
+                                built.Add(wpWork);
+                                built.Add(wpSupply);
+                                prio = LocoPriority.Local;
+                            }
                         }
 
                         if (includeRefuel && refuelStops.Count > 0 && refuelIdx < refuelStops.Count)
@@ -4776,7 +4787,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 520);
+            }, false, 620);
         }
 
         private static bool HasReconnectTargets(LocoWaypointState state)
@@ -4830,6 +4841,7 @@ namespace WaypointQueue.UI
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
+                builder.FieldLabelWidth = 100f;
                 builder.AddLabel($"Reconnect to earlier cut — {loco.Ident}", t =>
                 {
                     t.fontSize = 20f;
@@ -4850,7 +4862,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 520);
+            }, false, 600);
         }
     }
 }

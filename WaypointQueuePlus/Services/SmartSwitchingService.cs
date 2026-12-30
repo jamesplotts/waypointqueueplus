@@ -76,7 +76,7 @@ namespace WaypointQueue.Services
             return false;
         }
 
-        private static bool TryFindDeadEndExit(TrackSegment segment, out TrackSegment.End exitSide)
+        internal static bool TryFindDeadEndExit(TrackSegment segment, out TrackSegment.End exitSide)
         {
             exitSide = TrackSegment.End.A;
             bool deadAtA = LeadsToDeadEnd(segment, TrackSegment.End.A);

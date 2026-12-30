@@ -364,6 +364,22 @@ namespace WaypointQueue.UI
                 () => $"{Settings.DefaultTargetBrakePipePsi} psi",
                 val => { Settings.DefaultTargetBrakePipePsi = (int)val; Save(); },
                 increment: 5, minValue: 45, maxValue: 85);
+
+            builder.Spacer(12f);
+            builder.AddLabel("Wait until loaded/unloaded/repaired stall timeout (0 = wait indefinitely)");
+            builder.AddSliderQuantized(
+                () => Settings.LoadWaitStallTimeoutHours,
+                () => Settings.LoadWaitStallTimeoutHours <= 0 ? "Never (wait forever)" : $"{Settings.LoadWaitStallTimeoutHours} game hrs",
+                val => { Settings.LoadWaitStallTimeoutHours = (int)val; Save(); WaypointWindow.Shared?.RebuildIfVisible(); },
+                increment: 2, minValue: 0, maxValue: 24);
+
+            builder.Spacer(12f);
+            builder.AddLabel("No-waybill load/unload grace time for MoW / unassigned cars (0 = wait forever)");
+            builder.AddSliderQuantized(
+                () => Settings.NoWaybillGraceMinutes,
+                () => Settings.NoWaybillGraceMinutes <= 0 ? "Never (wait forever)" : $"{Settings.NoWaybillGraceMinutes} game min",
+                val => { Settings.NoWaybillGraceMinutes = (int)val; Save(); WaypointWindow.Shared?.RebuildIfVisible(); },
+                increment: 10, minValue: 0, maxValue: 120);
         }
 
         private void BuildBrakeSystemSection(UIPanelBuilder builder)
