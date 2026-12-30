@@ -174,8 +174,8 @@ namespace WaypointQueue.Services
 
                 string distText = RouteAdvisorService.FormatDistance(r.DistMeters);
                 string stockSuffix = r.OutOfStock ? " [Empty]" : "";
-                string hintSegment = string.IsNullOrEmpty(hint) ? "" : $" [{hint}]";
-                string label = $"{r.AreaName} — {r.LoadLabel}{hintSegment} ({distText}){stockSuffix}";
+                string hintSegment = string.IsNullOrEmpty(hint) ? "" : $" ({hint})";
+                string label = $"{r.AreaName} {r.LoadLabel}{hintSegment} · {distText}{stockSuffix}";
 
                 results.Add(new RefuelStopOption(
                     label,
@@ -203,14 +203,15 @@ namespace WaypointQueue.Services
             if (!string.IsNullOrEmpty(landmark))
                 parts.Add(landmark);
 
-            // 2. If there are multiple loaders of the same type in this town, include compass side relative to group center
+            // 2. If there are multiple loaders of the same type in this town and we don't already have a unique landmark,
+            // include compass side relative to group center (keep hints short so dropdown rows stay crisp)
             if (groupCenter.HasValue)
             {
                 Vector3 delta = pos - groupCenter.Value;
                 delta.y = 0f;
                 if (delta.sqrMagnitude > 25f) // > 5 m apart
                 {
-                    string[] compass = ["north", "NE", "east", "SE", "south", "SW", "west", "NW"];
+                    string[] compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
                     float angle = Mathf.Repeat(Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg, 360f);
                     string dir = compass[Mathf.RoundToInt(angle / 45f) % compass.Length];
                     parts.Add(dir);

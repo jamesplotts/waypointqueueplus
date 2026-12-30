@@ -56,6 +56,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.2 (2026-12-29)
+- **Fixed clipped `+ Refuel` dropdown labels:** Widened the **Add refuel stop** modal (`480 → 580 px`), moved the **Locate** button to the bottom button row so the Loader dropdown gets the full width, and shortened loader labels (e.g. `Bryson Water (by coal, W) · 227 ft`) so distances and landmark hints are never cut off by the dropdown scrollbar.
+
 ### 0.9.1 (2026-12-29)
 - **Fixed periodic UI flicker & closing menus:**
   - Stopped `WaypointWindow` from rebuilding when *other* locomotives update their queues in the background (while on the Queue tab).

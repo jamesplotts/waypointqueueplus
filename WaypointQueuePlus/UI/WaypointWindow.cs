@@ -3948,11 +3948,15 @@ namespace WaypointQueue.UI
                     t.horizontalAlignment = HorizontalAlignmentOptions.Center;
                 });
                 builder.Spacer(8f);
-                builder.AddField("Loader", builder.HStack(row =>
+                builder.FieldLabelWidth = 105f;
+                builder.AddField("Loader", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                builder.AddField("Refuel when", builder.AddDropdown(thresholdLabels, thresholdIdx, i => thresholdIdx = i));
+                builder.AddLabel("<size=82%><color=#9a9a9a>Sorted nearest first. Choose \"Only below 50%\" for repeating loops so it only stops when fuel is low.</color></size>");
+                builder.Spacer(12f);
+                builder.AlertButtons(btns =>
                 {
-                    row.AddDropdown(labels, selectedIdx, i => selectedIdx = i).FlexibleWidth();
-                    row.Spacer(6f);
-                    row.AddButtonCompact("Locate", () =>
+                    btns.AddButtonMedium("Cancel", dismiss);
+                    btns.AddButtonMedium("Locate", () =>
                     {
                         if (selectedIdx < 0 || selectedIdx >= stops.Count) return;
                         Location loc = stops[selectedIdx].TrackLocation;
@@ -3960,14 +3964,7 @@ namespace WaypointQueue.UI
                         {
                             CameraSelector.shared.JumpToPoint(loc.GetPosition(), loc.GetRotation(), CameraSelector.CameraIdentifier.Strategy);
                         }
-                    }).Tooltip("Jump to loader", "Move the camera to inspect this fuel/water loader.");
-                }));
-                builder.AddField("Refuel when", builder.AddDropdown(thresholdLabels, thresholdIdx, i => thresholdIdx = i));
-                builder.AddLabel("<size=82%><color=#9a9a9a>Sorted nearest first. Choose \"Only below 50%\" for repeating loops so it only stops when fuel is low.</color></size>");
-                builder.Spacer(12f);
-                builder.AlertButtons(btns =>
-                {
-                    btns.AddButtonMedium("Cancel", dismiss);
+                    });
                     btns.AddButtonMedium("Add Refuel Stop", () =>
                     {
                         if (selectedIdx < 0 || selectedIdx >= stops.Count)
@@ -3976,7 +3973,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 480);
+            }, false, 580);
         }
 
         private void BuildStationOrderSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
