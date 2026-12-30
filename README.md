@@ -63,6 +63,7 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
   - Added an open-dropdown guard that defers any incoming UI rebuild until open gear/dropdown menus close, so menus never snap shut while you're using them.
 - **Disambiguated multi-loader towns in `+ Refuel` (e.g. Bryson water towers):** Loaders now include landmark and compass hints (such as `[by coal, west]` / `[by station, east]` / `[by turntable]` / track name) plus a **`Locate`** button right inside the `+ Refuel` modal to jump the camera straight to the selected loader.
 - **Fixed `Flip arriving end` (and added `Flip body side`):** `Flip arriving end` now resolves the effective current orientation (including `PoseIndex` and `Nearest`), flips only the arriving end while preserving `BodyToward` and updating `LocomotiveFrontEnd`, restores `MarkLocationString`, immediately re-dispatches to Auto Engineer if active, and refreshes the footprint preview. Also added **`Flip body side`** right beside it in the waypoint `⋯` menu.
+- **Added `Skip` to Queue view:** Added a **`Skip`** button right next to `Pause`/`Start` in the Queue header (plus **Skip current waypoint** in the header `⋯` menu and **Skip waypoint** in every waypoint card's `⋯` menu) so you can skip the active step and advance directly from the Queue view.
 
 ### 0.9.0 (2026-12-28)
 - **Multi-Train Dispatching & Coordination:**

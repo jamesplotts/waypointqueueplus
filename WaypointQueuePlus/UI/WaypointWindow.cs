@@ -554,6 +554,12 @@ namespace WaypointQueue.UI
                     WaypointQueueController.Shared.SetPaused(selectedLocomotive.id, !locoWaypointState.IsPaused);
                 });
 
+                headerBuilder.AddButtonCompact("Skip", () =>
+                {
+                    if (waypointList.Count > 0)
+                        WaypointQueueController.Shared.SkipWaypoint(waypointList[0]);
+                }).Tooltip("Skip current waypoint", "Cancel waypoint #1, log it under Completed, and immediately advance to the next waypoint.");
+
                 if (ModLocator.Settings.CompactWaypointCards && waypointList.Count > 1)
                 {
                     bool anyCollapsed = waypointList.Select((w, i) => !IsWaypointExpanded(w, i, false)).Any(c => c);
@@ -583,6 +589,11 @@ namespace WaypointQueue.UI
 
                 AddOpt(new("Reroute", "Reroute the current waypoint"), () =>
                     WaypointQueueController.Shared.RerouteCurrentWaypoint(selectedLocomotive.id));
+                AddOpt(new("Skip current waypoint", "Cancel waypoint #1 and advance to the next waypoint"), () =>
+                {
+                    if (waypointList.Count > 0)
+                        WaypointQueueController.Shared.SkipWaypoint(waypointList[0]);
+                });
                 AddOpt(new(locoWaypointState.PauseAfterCurrent ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Hold after current", "Pause the queue after waypoint 1 completes"), () =>
                     WaypointQueueController.Shared.TogglePauseAfterCurrent(selectedLocomotive.id));
                 AddOpt(new(locoWaypointState.RepeatQueue ? DropdownMenu.CheckState.Checked : DropdownMenu.CheckState.Unchecked, "Repeat queue", "Rotate completed waypoints to the back to loop this queue"), () =>
@@ -1503,6 +1514,7 @@ namespace WaypointQueue.UI
             var removeCouplingRow = new DropdownMenu.RowData("Remove coupling", "");
             var editNameAndNotesRow = new DropdownMenu.RowData("Edit name and notes", "");
             var removeWaitRow = new DropdownMenu.RowData("Remove wait", "");
+            var skipWaypointRow = new DropdownMenu.RowData("Skip waypoint", "Skip this step, log it under Completed, and advance to the next waypoint");
             var deleteWaypointRow = new DropdownMenu.RowData("Delete", "");
 
             // Ordering
@@ -1533,6 +1545,10 @@ namespace WaypointQueue.UI
             if (waypoint.WillWait)
             {
                 options.Add(removeWaitRow);
+            }
+            if (!isRouteWindow)
+            {
+                options.Add(skipWaypointRow);
             }
             options.Add(deleteWaypointRow);
 
@@ -1594,6 +1610,11 @@ namespace WaypointQueue.UI
                 {
                     waypoint.ClearWaiting();
                     onWaypointChange(waypoint);
+                }
+
+                if (!isRouteWindow && value == options.IndexOf(skipWaypointRow))
+                {
+                    WaypointQueueController.Shared.SkipWaypoint(waypoint);
                 }
 
                 if (value == options.IndexOf(deleteWaypointRow))
