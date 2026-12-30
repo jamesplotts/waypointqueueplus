@@ -4,6 +4,7 @@ using Model;
 using Model.AI;
 using Model.AI.Waypoints;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using Track;
 using Track.Search;
@@ -69,8 +70,9 @@ namespace WaypointQueue.UI
 
         private string _routeSummary;
         private bool _isPicking;
-        private bool _escapeRegistered;
+        private bool _isPendingStart;
         private bool _isCancelling;
+        private Coroutine _pendingStartCoroutine;
 
         private int _poseIndex;
         private WaypointPoseOption _naturalPose;
@@ -90,7 +92,6 @@ namespace WaypointQueue.UI
 
         private readonly List<float> _carLengths = new List<float>();
         private readonly List<bool> _carChevrons = new List<bool>();
-        private readonly List<bool> _carReversePath = new List<bool>();
         private readonly List<List<Location>> _carFootprints = new List<List<Location>>();
         private readonly List<string> _footprintTokens = new List<string>();
 
@@ -148,11 +149,12 @@ namespace WaypointQueue.UI
 
         private void OnDisable()
         {
-            if (_escapeRegistered)
+            if (_pendingStartCoroutine != null)
             {
-                GameInput.UnregisterEscapeHandler(GameInput.EscapeHandler.Transient);
-                _escapeRegistered = false;
+                StopCoroutine(_pendingStartCoroutine);
+                _pendingStartCoroutine = null;
             }
+            _isPendingStart = false;
             DestroyPreviewOverlay();
             ClearFootprint();
         }
@@ -180,9 +182,9 @@ namespace WaypointQueue.UI
 
         public void StartAdjustingWaypoint(ManagedWaypoint waypoint, Action<ManagedWaypoint> onWaypointChange, bool forRoute = false)
         {
-            if (_isPicking)
+            if (_isPicking || _isPendingStart)
             {
-                return;
+                Cancel();
             }
 
             _waypoint = waypoint;
@@ -191,11 +193,15 @@ namespace WaypointQueue.UI
             _forRoute = forRoute;
             _cancelMessage = "Cancelled waypoint adjustment";
 
+            _locomotive = null;
             _dontSnapToCars = [];
-            if (!forRoute)
+            if (!forRoute && waypoint != null)
             {
                 _locomotive = waypoint.Locomotive;
-                _dontSnapToCars = [.. _carService.EnumerateCoupled(waypoint.Locomotive)];
+                if (_locomotive != null)
+                {
+                    _dontSnapToCars = [.. _carService.EnumerateCoupled(_locomotive)];
+                }
             }
 
             StartGenericPicking();
@@ -203,9 +209,9 @@ namespace WaypointQueue.UI
 
         public void StartInsertingWaypoint(ManagedWaypoint beforeWaypoint, Action<ManagedWaypoint, string> onWaypointInsert, bool forRoute = false)
         {
-            if (_isPicking)
+            if (_isPicking || _isPendingStart)
             {
-                return;
+                Cancel();
             }
 
             _waypoint = beforeWaypoint;
@@ -214,10 +220,15 @@ namespace WaypointQueue.UI
             _forRoute = forRoute;
             _cancelMessage = "Cancelled inserting waypoint";
 
-            if (!forRoute)
+            _locomotive = null;
+            _dontSnapToCars = [];
+            if (!forRoute && beforeWaypoint != null)
             {
                 _locomotive = beforeWaypoint.Locomotive;
-                _dontSnapToCars = [.. _carService.EnumerateCoupled(beforeWaypoint.Locomotive)];
+                if (_locomotive != null)
+                {
+                    _dontSnapToCars = [.. _carService.EnumerateCoupled(_locomotive)];
+                }
             }
 
             StartGenericPicking();
@@ -225,11 +236,14 @@ namespace WaypointQueue.UI
 
         public void StartPickingWaypointForRoute(Action<ManagedWaypoint, string> onWaypointInsert, string routeId)
         {
-            if (_isPicking)
+            if (_isPicking || _isPendingStart)
             {
-                return;
+                Cancel();
             }
 
+            _waypoint = null;
+            _locomotive = null;
+            _forRoute = true;
             _onWaypointSelected = HandleAddWaypointToRoute;
             _onWaypointInsert = onWaypointInsert;
             _routeId = routeId;
@@ -240,15 +254,45 @@ namespace WaypointQueue.UI
 
         private void StartGenericPicking()
         {
+            GameInput.Shared?.ClaimPrimaryPress();
+            AutoEngineerDestinationPicker.Shared?.Cancel();
+
+            if (_pendingStartCoroutine != null)
+            {
+                StopCoroutine(_pendingStartCoroutine);
+                _pendingStartCoroutine = null;
+            }
+
+            _isPendingStart = true;
+            _pendingStartCoroutine = StartCoroutine(BeginPickingAfterClickRelease());
+        }
+
+        private IEnumerator BeginPickingAfterClickRelease()
+        {
+            // Wait until the dropdown menu click (MouseUp / PrimaryPressEndedThisFrame) has completely
+            // finished so TrackLocationPicker never commits on the same click that chose Adjust/Insert.
+            yield return null;
+            while (Input.GetMouseButton(0)
+                || (UnityEngine.InputSystem.Mouse.current != null && UnityEngine.InputSystem.Mouse.current.leftButton.isPressed)
+                || (GameInput.Shared != null && GameInput.Shared.PrimaryPressEndedThisFrame))
+            {
+                yield return null;
+            }
+            yield return null;
+
+            _pendingStartCoroutine = null;
+            _isPendingStart = false;
+            BeginPickingNow();
+        }
+
+        private void BeginPickingNow()
+        {
             if (_waypointMarker == null)
             {
                 InitWaypointMarker();
             }
 
             _graph = Graph.Shared.Current;
-
-            AutoEngineerDestinationPicker.Shared.Cancel();
-            Cancel();
 
             _dontSnapToCars = [];
             if (_locomotive != null)
@@ -285,17 +329,16 @@ namespace WaypointQueue.UI
             if (!TrackLocationPicker.Shared.StartPicking(request))
             {
                 ShowMessage("Cannot start waypoint selection");
+                Cleanup();
                 return;
             }
 
             _isPicking = true;
-            GameInput.RegisterEscapeHandler(GameInput.EscapeHandler.Transient, DidEscape);
-            _escapeRegistered = true;
         }
 
         private string PromptText()
         {
-            return "<sprite name=\"MouseLeft\"> Track to Set Waypoint  ·  [Space] Change Orientation  ·  [Esc] Cancel";
+            return "<sprite name=\"MouseLeft\"> Track to Set Waypoint  ·  [Space] Change Orientation";
         }
 
         private bool CanSelectLocation(Location _)
@@ -713,16 +756,22 @@ namespace WaypointQueue.UI
             _waypoint.CoupleToCarId = newCoupleToCarId;
             _waypoint.CoupleToCarEnd = waypoint.CoupleToCarEnd;
             _waypoint.ArrivingEnd = waypoint.ArrivingEnd;
-            _waypoint.LocomotiveFrontEnd = null;
+            _waypoint.LocomotiveFrontEnd = waypoint.LocomotiveFrontEnd;
             _waypoint.PoseIndex = waypoint.PoseIndex;
             _waypoint.BodyToward = waypoint.BodyToward;
-            _waypoint.MarkLocationString = string.Empty;
+            _waypoint.MarkLocationString = waypoint.MarkLocationString;
+            _waypoint.RequiredTurns = waypoint.RequiredTurns;
+            _waypoint.Errors.Clear();
 
             _waypoint.ClearRefueling();
 
             _refuelService.CheckNearbyFuelLoaders(_waypoint);
 
             _onWaypointChange(_waypoint);
+            if (!_forRoute)
+            {
+                WaypointQueueController.Shared.OnWaypointLocationAdjusted(_waypoint);
+            }
         }
 
         private void HandleInsertNewWaypoint(ManagedWaypoint insertedWaypoint)
@@ -736,18 +785,24 @@ namespace WaypointQueue.UI
             _onWaypointInsert(addedWaypoint, _routeId);
         }
 
-        private bool DidEscape()
-        {
-            if (!_isPicking)
-                return false;
-
-            Cancel();
-            return true;
-        }
-
         public void Cancel()
         {
-            if (!_isPicking || _isCancelling)
+            if (_isCancelling)
+                return;
+
+            if (_pendingStartCoroutine != null)
+            {
+                StopCoroutine(_pendingStartCoroutine);
+                _pendingStartCoroutine = null;
+            }
+            if (_isPendingStart && !_isPicking)
+            {
+                _isPendingStart = false;
+                Cleanup();
+                return;
+            }
+
+            if (!_isPicking)
                 return;
 
             _isCancelling = true;
@@ -757,7 +812,7 @@ namespace WaypointQueue.UI
             }
             finally
             {
-                if (_isPicking || _escapeRegistered)
+                if (_isPicking)
                 {
                     ShowMessage(_cancelMessage);
                     Cleanup();
@@ -774,11 +829,12 @@ namespace WaypointQueue.UI
 
         private void Cleanup()
         {
-            if (_escapeRegistered)
+            if (_pendingStartCoroutine != null)
             {
-                GameInput.UnregisterEscapeHandler(GameInput.EscapeHandler.Transient);
-                _escapeRegistered = false;
+                StopCoroutine(_pendingStartCoroutine);
+                _pendingStartCoroutine = null;
             }
+            _isPendingStart = false;
             _waypoint = null;
             _locomotive = null;
             _forRoute = false;
@@ -803,14 +859,12 @@ namespace WaypointQueue.UI
         {
             _carLengths.Clear();
             _carChevrons.Clear();
-            _carReversePath.Clear();
 
             if (_locomotive == null)
             {
                 _trainLength = 13f;
                 _carLengths.Add(13f);
                 _carChevrons.Add(true);
-                _carReversePath.Add(true);
                 return;
             }
 
@@ -828,30 +882,17 @@ namespace WaypointQueue.UI
                 consistA.Add(_locomotive);
             }
 
-            bool locoFrontAtB = _locomotive.EndToLogical(Car.End.F) == Car.LogicalEnd.B;
-            List<Car> frontToRear = new List<Car>(consistA);
-            if (locoFrontAtB)
-            {
-                frontToRear.Reverse();
-            }
-
+            // Match AutoEngineerDestinationPicker.OrderConsistFromMark: order from the arriving end
+            // (WaypointEnd.A = LogicalEnd.A first, WaypointEnd.B = LogicalEnd.B first).
             var (arrivingEnd, _) = CurrentPose.ToOrderFields(_locomotive, nearSide);
-            WaypointEnd locoRearEnd = locoFrontAtB ? WaypointEnd.A : WaypointEnd.B;
-            bool frontAtMark = arrivingEnd != locoRearEnd;
-
-            List<Car> orderedFromMark = frontAtMark
-                ? frontToRear
-                : [.. System.Linq.Enumerable.Reverse(frontToRear)];
+            List<Car> orderedFromMark = arrivingEnd == WaypointEnd.B
+                ? [.. System.Linq.Enumerable.Reverse(consistA)]
+                : consistA;
 
             foreach (Car car in orderedFromMark)
             {
                 _carLengths.Add(car.carLength);
-                bool showChevron = car.CarType.IsLocomotive || car.CarType.IsTender;
-                _carChevrons.Add(showChevron);
-                bool sameFacingAsLoco = !car.CarType.IsLocomotive
-                    || ((car.EndToLogical(Car.End.F) == Car.LogicalEnd.B) == locoFrontAtB);
-                bool reversePath = frontAtMark ? sameFacingAsLoco : !sameFacingAsLoco;
-                _carReversePath.Add(reversePath);
+                _carChevrons.Add(car.CarType.IsLocomotive || car.CarType.IsTender);
             }
 
             _trainLength = AutoEngineerPlanner.CalculateTotalLength(orderedFromMark);
@@ -923,16 +964,9 @@ namespace WaypointQueue.UI
                 SyncFootprintTokens(shared);
                 for (int i = 0; i < _footprintTokens.Count; i++)
                 {
+                    // CurrentPose.DerivePlacement already runs WaypointPoseCycle.FaceTowardTheFront
+                    // on each car footprint (matching AutoEngineerDestinationPicker.UpdateFootprint).
                     List<Location> path = i < _carFootprints.Count ? _carFootprints[i] : null;
-                    if (path != null && path.Count > 1 && i < _carReversePath.Count && _carReversePath[i])
-                    {
-                        List<Location> reversed = new List<Location>(path.Count);
-                        for (int k = path.Count - 1; k >= 0; k--)
-                        {
-                            reversed.Add(path[k].Flipped());
-                        }
-                        path = reversed;
-                    }
                     shared.UpdatePath(_footprintTokens[i], path ?? new List<Location>());
                     shared.SetDirectional(_footprintTokens[i], i < _carChevrons.Count && _carChevrons[i]);
                 }
@@ -976,7 +1010,6 @@ namespace WaypointQueue.UI
             _footprintTokens.Clear();
             _carLengths.Clear();
             _carChevrons.Clear();
-            _carReversePath.Clear();
             _footprintBuiltForPose = -1;
             _footprintBuiltForTrainLen = -1f;
         }

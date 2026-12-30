@@ -56,6 +56,14 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.4 (2026-12-30)
+- **Fixed `Adjust waypoint` and `Insert waypoint above` click-through & Escape:**
+  - Choosing **Adjust waypoint** or **Insert waypoint above** from a waypoint's `⋯` dropdown now claims the menu click and waits until mouse release finishes before starting `TrackLocationPicker`, preventing the dropdown click from immediately dropping/moving a waypoint onto whatever track was behind the menu.
+  - Removed the duplicate `Transient` Escape handler registration in `WaypointPicker` so Railroader's native `ModalInteractionManager` Escape stack cleanly cancels picking on `Esc` without stack corruption.
+  - Fixed `WaypointPicker` chevron direction (stopped double-reversing `_carFootprints` after `DerivePlacement`'s built-in `FaceTowardTheFront`) so engine/tender arrows match the locomotive's actual forward direction.
+  - `Adjust waypoint` now preserves `LocomotiveFrontEnd`, `MarkLocationString`, and `RequiredTurns`, clears stale errors, and immediately re-dispatches to Auto Engineer when adjusting active waypoint #1.
+  - `Insert waypoint above` at position #1 now immediately dispatches the newly inserted waypoint to Auto Engineer when the queue is running.
+
 ### 0.9.3 (2026-12-30)
 - **Wait until loaded / unloaded reliability & configurable timeouts:**
   - Changed the default **Wait until loaded/unloaded/repaired stall timeout** to **Never (wait forever)** so trains never abort or leave early during slow industry loading (configurable `Never` or `2–24 game hrs` in **WQP Settings → Routing & Conductor**).

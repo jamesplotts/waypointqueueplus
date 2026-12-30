@@ -1338,6 +1338,7 @@ namespace WaypointQueue
         public void InsertWaypoint(BaseLocomotive loco, ManagedWaypoint waypoint, string beforeWaypointId)
         {
             LocoWaypointState locoState = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            _undoService?.RecordSnapshot(locoState);
 
             _refuelService.CheckNearbyFuelLoaders(waypoint);
 
@@ -1349,23 +1350,33 @@ namespace WaypointQueue
                 beforeWaypointIndex = 0;
             }
 
-            if (beforeWaypointIndex == 0 && locoState.UnresolvedWaypoint != null && !locoState.IsPaused)
+            if (beforeWaypointIndex == 0 && locoState.Waypoints.Count > 0)
             {
-                waypoint.StatusLabel = "Running to waypoint";
+                ManagedWaypoint displaced = locoState.Waypoints[0];
+                if (displaced != null)
+                {
+                    displaced.StatusLabel = string.Empty;
+                    displaced.CurrentlyWaiting = false;
+                }
             }
 
             ModLocator.Loader.LogDebug($"Attempting to insert waypoint at {beforeWaypointIndex} for loco {waypoint.Locomotive.Ident} with existing waypoint list of {locoState.Waypoints.Count}");
             locoState.Waypoints.Insert(beforeWaypointIndex, waypoint);
 
-            // Only update UnresolvedWaypoint if a waypoint was already actively sent to AE;
-            // never promote a null UnresolvedWaypoint before SendToFirstWaypoint runs.
-            if (locoState.UnresolvedWaypoint != null && !locoState.IsPaused)
-            {
-                locoState.UnresolvedWaypoint = locoState.Waypoints.FirstOrDefault();
-            }
-
             ModLocator.Loader.LogDebug($"Saving loco queue state after inserting waypoint for loco id: {loco.id}");
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, locoState);
+            ConsistForecastService.InvalidateCache();
+
+            // If inserted at index 0 while active (not paused), immediately dispatch the new waypoint #1 to Auto Engineer.
+            if (beforeWaypointIndex == 0 && !locoState.IsPaused && locoState.Locomotive != null)
+            {
+                AutoEngineerOrdersHelper ordersHelper = _autoEngineerService.GetOrdersHelper(locoState.Locomotive);
+                if (_autoEngineerService.IsInWaypointMode(ordersHelper))
+                {
+                    SendToFirstWaypoint(locoState, ordersHelper);
+                }
+            }
+
             ModLocator.Loader.Log($"Inserted waypoint for {waypoint.Locomotive.Ident} to {waypoint.Location} at index {beforeWaypointIndex}");
             RestartCoroutine();
         }
@@ -1918,6 +1929,26 @@ namespace WaypointQueue
 
             ModLocator.Loader.LogDebug($"Saving loco queue state after updating waypoint {waypoint.Id} for loco id: {waypoint.LocomotiveId}");
             ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+        }
+
+        internal void OnWaypointLocationAdjusted(ManagedWaypoint waypoint)
+        {
+            if (waypoint == null || string.IsNullOrEmpty(waypoint.LocomotiveId))
+                return;
+
+            ConsistForecastService.InvalidateCache();
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            if (state == null || state.IsPaused || state.Locomotive == null || state.Waypoints.Count == 0)
+                return;
+
+            if (state.Waypoints[0].Id == waypoint.Id && !waypoint.CurrentlyWaiting && !waypoint.CurrentlyRefueling)
+            {
+                AutoEngineerOrdersHelper ordersHelper = _autoEngineerService.GetOrdersHelper(state.Locomotive);
+                if (_autoEngineerService.IsInWaypointMode(ordersHelper))
+                {
+                    SendToFirstWaypoint(state, ordersHelper);
+                }
+            }
         }
 
         public void ReorderWaypoint(ManagedWaypoint waypoint, int newIndex)
