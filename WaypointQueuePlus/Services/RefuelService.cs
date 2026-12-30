@@ -85,6 +85,7 @@ namespace WaypointQueue.Services
 
             Vector3 locoPos = locomotive.LocationF.GetPosition();
             HashSet<string> seenKeys = [];
+            List<(CarLoadTargetLoader Loader, Location TrackLoc, Vector3 GamePos, string RegId, string IndustryId, string AreaName, float DistMeters, bool OutOfStock, string LoadLabel)> raw = [];
 
             foreach (CarLoadTargetLoader loader in _carLoadTargetLoaders)
             {
@@ -118,25 +119,163 @@ namespace WaypointQueue.Services
                 bool outOfStock = !string.IsNullOrEmpty(industryId) && IsLoaderEmpty(industryId, loader.load.id);
                 string areaName = OpsController.Shared?.ClosestAreaForGamePosition(trackLoc.GetPosition())?.name ?? "Unknown";
                 float distMeters = Vector3.Distance(locoPos, trackLoc.GetPosition());
-                string distText = RouteAdvisorService.FormatDistance(distMeters);
                 string loadLabel = GetLabelForLoadId(loader.load.id);
-                string stockSuffix = outOfStock ? " [Empty]" : "";
-                string label = $"{areaName} — {loadLabel} ({distText}){stockSuffix}";
+
+                raw.Add((loader, trackLoc.Clamped(), gamePos, regId, industryId, areaName, distMeters, outOfStock, loadLabel));
+            }
+
+            // Collect coal loader positions so nearby water columns can be labeled "by coal"
+            List<Vector3> coalPositions = _carLoadTargetLoaders
+                .Where(l => l != null && l.load != null && string.Equals(l.load.id, CoalLoadId, StringComparison.OrdinalIgnoreCase))
+                .Select(l => WorldTransformer.WorldToGame(l.transform.position))
+                .ToList();
+
+            // Group by (areaName, loadId) so duplicate loaders in the same town (e.g. multiple water towers in Bryson)
+            // get clear landmark + compass disambiguators
+            var groupCentroids = raw
+                .GroupBy(r => (r.AreaName, LoadId: r.Loader.load.id.ToLowerInvariant()))
+                .ToDictionary(
+                    g => g.Key,
+                    g => (Count: g.Count(), Center: g.Aggregate(Vector3.zero, (acc, item) => acc + item.TrackLoc.GetPosition()) / g.Count()));
+
+            var rawWithHints = raw.Select(r =>
+            {
+                var key = (r.AreaName, LoadId: r.Loader.load.id.ToLowerInvariant());
+                var grp = groupCentroids[key];
+                string hint = BuildLoaderLocationHint(r.Loader, r.TrackLoc, r.AreaName, coalPositions, grp.Count > 1 ? grp.Center : (Vector3?)null);
+                return (Raw: r, Hint: hint);
+            }).ToList();
+
+            // If any two loaders in the same (area, load) still have identical hints, append #1, #2
+            var dupGroups = rawWithHints
+                .GroupBy(x => (x.Raw.AreaName, LoadId: x.Raw.Loader.load.id.ToLowerInvariant(), x.Hint))
+                .Where(g => g.Count() > 1)
+                .ToList();
+            Dictionary<string, int> dupIndexByReg = [];
+            foreach (var g in dupGroups)
+            {
+                int idx = 1;
+                foreach (var item in g.OrderBy(i => i.Raw.TrackLoc.GetPosition().x).ThenBy(i => i.Raw.TrackLoc.GetPosition().z))
+                {
+                    string k = !string.IsNullOrEmpty(item.Raw.RegId) ? item.Raw.RegId : $"{item.Raw.GamePos.x:F1},{item.Raw.GamePos.z:F1}";
+                    dupIndexByReg[k] = idx++;
+                }
+            }
+
+            foreach (var item in rawWithHints)
+            {
+                var r = item.Raw;
+                string hint = item.Hint;
+                string k = !string.IsNullOrEmpty(r.RegId) ? r.RegId : $"{r.GamePos.x:F1},{r.GamePos.z:F1}";
+                if (dupIndexByReg.TryGetValue(k, out int num))
+                {
+                    hint = string.IsNullOrEmpty(hint) ? $"#{num}" : $"{hint} #{num}";
+                }
+
+                string distText = RouteAdvisorService.FormatDistance(r.DistMeters);
+                string stockSuffix = r.OutOfStock ? " [Empty]" : "";
+                string hintSegment = string.IsNullOrEmpty(hint) ? "" : $" [{hint}]";
+                string label = $"{r.AreaName} — {r.LoadLabel}{hintSegment} ({distText}){stockSuffix}";
 
                 results.Add(new RefuelStopOption(
                     label,
-                    areaName,
-                    loader.load.id,
-                    industryId,
-                    regId,
-                    gamePos,
-                    trackLoc.Clamped(),
-                    distMeters,
-                    outOfStock));
+                    r.AreaName,
+                    r.Loader.load.id,
+                    r.IndustryId,
+                    r.RegId,
+                    r.GamePos,
+                    r.TrackLoc,
+                    r.DistMeters,
+                    r.OutOfStock));
             }
 
             results.Sort((a, b) => a.DistanceMeters.CompareTo(b.DistanceMeters));
             return results;
+        }
+
+        private static string BuildLoaderLocationHint(CarLoadTargetLoader loader, Location trackLoc, string areaName, List<Vector3> coalPositions, Vector3? groupCenter)
+        {
+            Vector3 pos = trackLoc.GetPosition();
+            List<string> parts = [];
+
+            // 1. Check nearby landmark (coal tower, turntable, passenger station, or named industry track)
+            string landmark = FindNearestLandmark(loader, trackLoc, pos, areaName, coalPositions);
+            if (!string.IsNullOrEmpty(landmark))
+                parts.Add(landmark);
+
+            // 2. If there are multiple loaders of the same type in this town, include compass side relative to group center
+            if (groupCenter.HasValue)
+            {
+                Vector3 delta = pos - groupCenter.Value;
+                delta.y = 0f;
+                if (delta.sqrMagnitude > 25f) // > 5 m apart
+                {
+                    string[] compass = ["north", "NE", "east", "SE", "south", "SW", "west", "NW"];
+                    float angle = Mathf.Repeat(Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg, 360f);
+                    string dir = compass[Mathf.RoundToInt(angle / 45f) % compass.Length];
+                    parts.Add(dir);
+                }
+            }
+
+            return string.Join(", ", parts);
+        }
+
+        private static string FindNearestLandmark(CarLoadTargetLoader loader, Location trackLoc, Vector3 pos, string areaName, List<Vector3> coalPositions)
+        {
+            try
+            {
+                // Water column right next to a coal tower (engine service area)
+                if (string.Equals(loader.load?.id, WaterLoadId, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (coalPositions.Any(cp => Vector3.Distance(cp, pos) <= 55f))
+                        return "by coal";
+                }
+
+                // Near a turntable
+                if (Graph.Shared?.Turntables != null)
+                {
+                    foreach (Turntable tt in Graph.Shared.Turntables)
+                    {
+                        if (tt != null && Vector3.Distance(tt.Position, pos) <= 70f)
+                            return "by turntable";
+                    }
+                }
+
+                // On or right beside a passenger station platform
+                if (OpsController.Shared?.Areas != null)
+                {
+                    foreach (var stop in OpsController.Shared.Areas
+                        .Where(a => a != null)
+                        .SelectMany(a => a.Industries)
+                        .Select(i => i?.PassengerStop)
+                        .Where(s => s != null && s.Spans != null))
+                    {
+                        foreach (TrackSpan span in stop.Spans)
+                        {
+                            if (span == null || !span.lower.HasValue) continue;
+                            if (Vector3.Distance(Graph.Shared.GetPosition(span.lower.Value), pos) <= 75f
+                                || (span.upper.HasValue && Vector3.Distance(Graph.Shared.GetPosition(span.upper.Value), pos) <= 75f))
+                            {
+                                return "by station";
+                            }
+                        }
+                    }
+
+                    // On a named industry track (e.g. Repair / Engine Service / Depot)
+                    IndustryComponent onComp = OpsController.Shared.AllIndustryComponents
+                        .FirstOrDefault(c => c != null && c.TrackSpans != null && c.TrackSpans.Any(s => s != null && s.Contains(trackLoc)));
+                    if (onComp != null && !string.IsNullOrEmpty(onComp.DisplayName))
+                    {
+                        string compName = onComp.DisplayName;
+                        if (!string.IsNullOrEmpty(areaName) && compName.StartsWith(areaName, StringComparison.OrdinalIgnoreCase))
+                            compName = compName.Substring(areaName.Length).Trim(' ', '-', '—');
+                        if (!string.IsNullOrEmpty(compName))
+                            return compName;
+                    }
+                }
+            }
+            catch { }
+            return string.Empty;
         }
 
         public void RebuildCollections()

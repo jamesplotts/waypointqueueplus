@@ -79,6 +79,9 @@ namespace WaypointQueue.UI
         private bool _showFleetView;
         private ForecastRun _currentForecast;
         private QueueValidationReport _currentValidation;
+        private bool _pendingFullRebuild;
+        private readonly HashSet<string> _pendingWaypointRebuilds = [];
+        private int _lastActiveFleetCount = -1;
 
         public void Register()
         {
@@ -144,14 +147,91 @@ namespace WaypointQueue.UI
             EventBus.Unsubscribe(this);
         }
 
+        private void Update()
+        {
+            if (!_pendingFullRebuild && _pendingWaypointRebuilds.Count == 0)
+                return;
+
+            if (!IsVisible || _customWindow == null)
+            {
+                _pendingFullRebuild = false;
+                _pendingWaypointRebuilds.Clear();
+                return;
+            }
+
+            if (IsAnyDropdownOpen())
+                return;
+
+            if (_pendingFullRebuild)
+            {
+                _pendingFullRebuild = false;
+                _pendingWaypointRebuilds.Clear();
+                RebuildWithScroll();
+                return;
+            }
+
+            List<string> ids = [.. _pendingWaypointRebuilds];
+            _pendingWaypointRebuilds.Clear();
+            BaseLocomotive sel = TrainController.Shared?.SelectedLocomotive;
+            LocoWaypointState st = sel != null ? ModStateManager.Shared.GetLocoWaypointState(sel.id) : null;
+            _currentForecast = sel != null && st != null ? ConsistForecastService.Run(sel, st.Waypoints) : null;
+            _currentValidation = sel != null && st != null ? QueueValidatorService.Validate(sel, st.Waypoints, _currentForecast) : null;
+            foreach (string wpId in ids)
+            {
+                if (panelsByWaypointId.TryGetValue(wpId, out UIPanelBuilder pb))
+                {
+                    pb.Rebuild();
+                }
+            }
+        }
+
+        private bool IsAnyDropdownOpen()
+        {
+            if (_customWindow == null) return false;
+            try
+            {
+                Transform content = _customWindow.Window?.contentRectTransform;
+                if (content != null)
+                {
+                    foreach (TMP_Dropdown dd in content.GetComponentsInChildren<TMP_Dropdown>(false))
+                    {
+                        if (dd != null && dd.IsExpanded)
+                            return true;
+                    }
+                }
+                DropdownMenuItem openMenu = FindAnyObjectByType<DropdownMenuItem>();
+                if (openMenu != null && openMenu.isActiveAndEnabled)
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
         private void OnQueueDidUpdate(QueueDidUpdate queueDidUpdateEvent)
         {
             ModLocator.Loader.LogDebug($"OnQueueDidUpdate for {queueDidUpdateEvent.LocomotiveId}");
             ConsistForecastService.InvalidateCache();
-            if (IsVisible && _customWindow != null)
+            if (!IsVisible || _customWindow == null)
+                return;
+
+            int activeFleetCount = ModStateManager.Shared.LocoWaypointStates.Values
+                .Count(s => s.Locomotive != null && (s.Waypoints.Count > 0 || s.ResumeConductorWhenDone));
+            bool fleetCountChanged = activeFleetCount != _lastActiveFleetCount;
+
+            string selectedId = TrainController.Shared?.SelectedLocomotive?.id;
+            bool isSelectedLoco = !string.IsNullOrEmpty(selectedId) && queueDidUpdateEvent.LocomotiveId == selectedId;
+
+            // Ignore background updates for other locomotives unless we're on the Fleet tab or the fleet count itself changed
+            if (!_showFleetView && !isSelectedLoco && !fleetCountChanged)
+                return;
+
+            if (IsAnyDropdownOpen())
             {
-                RebuildWithScroll();
+                _pendingFullRebuild = true;
+                return;
             }
+
+            RebuildWithScroll();
         }
 
         private void OnWaypointDidUpdate(WaypointDidUpdate waypointDidUpdateEvent)
@@ -160,6 +240,12 @@ namespace WaypointQueue.UI
             ConsistForecastService.InvalidateCache();
             if (waypointDidUpdateEvent.LocomotiveId == TrainController.Shared.SelectedLocomotive?.id && panelsByWaypointId.TryGetValue(waypointDidUpdateEvent.WaypointId, out UIPanelBuilder panelBuilder) && IsVisible)
             {
+                if (IsAnyDropdownOpen())
+                {
+                    _pendingWaypointRebuilds.Add(waypointDidUpdateEvent.WaypointId);
+                    return;
+                }
+
                 BaseLocomotive sel = TrainController.Shared.SelectedLocomotive;
                 LocoWaypointState st = sel != null ? ModStateManager.Shared.GetLocoWaypointState(sel.id) : null;
                 _currentForecast = sel != null && st != null ? ConsistForecastService.Run(sel, st.Waypoints) : null;
@@ -289,6 +375,7 @@ namespace WaypointQueue.UI
 
             int activeFleetCount = ModStateManager.Shared.LocoWaypointStates.Values
                 .Count(s => s.Locomotive != null && (s.Waypoints.Count > 0 || s.ResumeConductorWhenDone));
+            _lastActiveFleetCount = activeFleetCount;
 
             if (activeFleetCount > 0 || _showFleetView)
             {
@@ -830,7 +917,7 @@ namespace WaypointQueue.UI
 
                 if (index == 0 && !isRouteWindow)
                 {
-                    BuildStatusLabelField(waypoint.StatusLabel, builder);
+                    BuildStatusLabelField(waypoint, builder);
                     BuildRouteSummarySection(waypoint, builder);
                 }
 
@@ -1411,6 +1498,7 @@ namespace WaypointQueue.UI
             var insertWaypointAbove = new DropdownMenu.RowData("Insert waypoint above", "");
             var adjustWaypointRow = new DropdownMenu.RowData("Adjust waypoint", "");
             var flipEndRow = new DropdownMenu.RowData("Flip arriving end", "Reverse which end of the train leads into this waypoint");
+            var flipSideRow = new DropdownMenu.RowData("Flip body side", "Extend the train body to the opposite side of this waypoint mark");
             var duplicateWaypointRow = new DropdownMenu.RowData("Duplicate waypoint", "Insert a copy right below this waypoint");
             var removeCouplingRow = new DropdownMenu.RowData("Remove coupling", "");
             var editNameAndNotesRow = new DropdownMenu.RowData("Edit name and notes", "");
@@ -1424,6 +1512,7 @@ namespace WaypointQueue.UI
             if (!isRouteWindow && !waypoint.IsTurntableOrder && !waypoint.IsStationOrder)
             {
                 options.Add(flipEndRow);
+                options.Add(flipSideRow);
             }
             if (!isRouteWindow)
             {
@@ -1473,6 +1562,11 @@ namespace WaypointQueue.UI
                 if (!isRouteWindow && value == options.IndexOf(flipEndRow))
                 {
                     WaypointQueueController.Shared.FlipWaypointPose(waypoint);
+                }
+
+                if (!isRouteWindow && value == options.IndexOf(flipSideRow))
+                {
+                    WaypointQueueController.Shared.FlipWaypointBodySide(waypoint);
                 }
 
                 if (!isRouteWindow && value == options.IndexOf(duplicateWaypointRow))
@@ -1548,13 +1642,34 @@ namespace WaypointQueue.UI
             }, false, 500);
         }
 
-        private UIPanelBuilder BuildStatusLabelField(string label, UIPanelBuilder builder)
+        private UIPanelBuilder BuildStatusLabelField(ManagedWaypoint waypoint, UIPanelBuilder builder)
         {
+            string locoId = waypoint.LocomotiveId;
+            string wpId = waypoint.Id;
+            string fallback = waypoint.StatusLabel;
             builder.AddField("Status", builder.HStack(field =>
             {
-                field.AddLabel(label);
+                field.AddLabel(() => GetLiveWaypointStatusLabel(locoId, wpId, fallback), UIPanelBuilder.Frequency.Periodic);
             }));
             return builder;
+        }
+
+        private static string GetLiveWaypointStatusLabel(string locoId, string wpId, string fallback)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(locoId) && ModStateManager.Shared != null
+                    && ModStateManager.Shared.LocoWaypointStates.TryGetValue(locoId, out var st))
+                {
+                    if (st.UnresolvedWaypoint != null && st.UnresolvedWaypoint.Id == wpId)
+                        return st.UnresolvedWaypoint.StatusLabel ?? fallback;
+                    var inList = st.Waypoints?.FirstOrDefault(w => w != null && w.Id == wpId);
+                    if (inList != null)
+                        return inList.StatusLabel ?? fallback;
+                }
+            }
+            catch { }
+            return fallback ?? "";
         }
 
         private UIPanelBuilder BuildDestinationField(ManagedWaypoint waypoint, UIPanelBuilder builder)
@@ -2663,72 +2778,75 @@ namespace WaypointQueue.UI
             return offsetAmount;
         }
 
+        private string FormatLiveWaitingLabel(ManagedWaypoint waypoint, string locoId, string wpId)
+        {
+            try
+            {
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsNotSpotted)
+                    return "cars are not spotted";
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsLoaded)
+                    return $"loaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, false)})";
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
+                    return $"unloaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, true)})";
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsRepaired)
+                    return $"repaired ({MowAndLoadService.FormatRepairProgress(waypoint.Locomotive)})";
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.MowWorkDone)
+                {
+                    var eval = MowAndLoadService.EvaluateWorkCars(waypoint.Locomotive);
+                    return $"MoW ({eval.StatusText})";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
+                {
+                    float psi = _carService?.GetMinimumBrakePipePsi(waypoint.Locomotive) ?? 0f;
+                    return $"brake pipe {psi:0} / {waypoint.WaitBrakePipePsi} psi";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.MinCarCount)
+                {
+                    int have = SmartSwitchingService.CountFreightAndPassengerCars(waypoint.Locomotive);
+                    return $"train has {have} / {Math.Max(1, waypoint.WaitMinCarCount)} cars";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.CoachesFull)
+                {
+                    var (riders, seats) = PassengerService.GetSeats(waypoint.Locomotive);
+                    string byStr = !string.IsNullOrEmpty(waypoint.WaitCoachesOrLeaveAtTime) ? $" (or {waypoint.WaitCoachesOrLeaveAtTime})" : "";
+                    return $"coaches full ({riders}/{seats} seats){byStr}";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.LocoFinishesOrClears)
+                {
+                    string status = GetLiveWaypointStatusLabel(locoId, wpId, waypoint.StatusLabel);
+                    return !string.IsNullOrEmpty(status) ? status : "locomotive sync";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
+                {
+                    string status = GetLiveWaypointStatusLabel(locoId, wpId, waypoint.StatusLabel);
+                    if (status.StartsWith("Waiting for ", StringComparison.OrdinalIgnoreCase))
+                        status = status.Substring("Waiting for ".Length);
+                    return !string.IsNullOrEmpty(status) ? status : "approaching/overtaking train passes";
+                }
+                if (waypoint.WaitMode == ManagedWaypoint.WaitType.ConductorTrainPass)
+                {
+                    string targetName = "any Conductor train";
+                    if (!string.IsNullOrEmpty(waypoint.WaitForConductorLocoId) && TrainController.Shared.TryGetCarForId(waypoint.WaitForConductorLocoId, out Car tc))
+                        targetName = tc.Ident.ToString();
+                    return $"{targetName} passes";
+                }
+                return $"{new GameDateTime(waypoint.WaitUntilGameTotalSeconds)}";
+            }
+            catch
+            {
+                return waypoint.StatusLabel ?? "waiting";
+            }
+        }
+
         private void BuildWaitingSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
             if (waypoint.CurrentlyWaiting)
             {
+                string locoId = waypoint.LocomotiveId;
+                string wpId = waypoint.Id;
                 builder.AddField("Waiting until", builder.HStack((UIPanelBuilder field) =>
                 {
-                    var label = $"{new GameDateTime(waypoint.WaitUntilGameTotalSeconds)}";
-                    if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsNotSpotted)
-                    {
-                        label = "cars are not spotted";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsLoaded)
-                    {
-                        label = $"loaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, false)})";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsUnloaded)
-                    {
-                        label = $"unloaded ({MowAndLoadService.FormatLoadProgress(waypoint.Locomotive, true)})";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CarsRepaired)
-                    {
-                        label = $"repaired ({MowAndLoadService.FormatRepairProgress(waypoint.Locomotive)})";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.MowWorkDone)
-                    {
-                        var eval = MowAndLoadService.EvaluateWorkCars(waypoint.Locomotive);
-                        label = $"MoW ({eval.StatusText})";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.BrakePipeCharged)
-                    {
-                        float psi = _carService?.GetMinimumBrakePipePsi(waypoint.Locomotive) ?? 0f;
-                        label = $"brake pipe {psi:0} / {waypoint.WaitBrakePipePsi} psi";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.MinCarCount)
-                    {
-                        int have = SmartSwitchingService.CountFreightAndPassengerCars(waypoint.Locomotive);
-                        label = $"train has {have} / {Math.Max(1, waypoint.WaitMinCarCount)} cars";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.CoachesFull)
-                    {
-                        var (riders, seats) = PassengerService.GetSeats(waypoint.Locomotive);
-                        string byStr = !string.IsNullOrEmpty(waypoint.WaitCoachesOrLeaveAtTime) ? $" (or {waypoint.WaitCoachesOrLeaveAtTime})" : "";
-                        label = $"coaches full ({riders}/{seats} seats){byStr}";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.LocoFinishesOrClears)
-                    {
-                        string status = waypoint.StatusLabel ?? "";
-                        label = !string.IsNullOrEmpty(status) ? status : "locomotive sync";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.TrainPass)
-                    {
-                        string status = waypoint.StatusLabel ?? "";
-                        if (status.StartsWith("Waiting for ", StringComparison.OrdinalIgnoreCase))
-                            status = status.Substring("Waiting for ".Length);
-                        label = !string.IsNullOrEmpty(status)
-                            ? status
-                            : "approaching/overtaking train passes";
-                    }
-                    else if (waypoint.WaitMode == ManagedWaypoint.WaitType.ConductorTrainPass)
-                    {
-                        string targetName = "any Conductor train";
-                        if (!string.IsNullOrEmpty(waypoint.WaitForConductorLocoId) && TrainController.Shared.TryGetCarForId(waypoint.WaitForConductorLocoId, out Car tc))
-                            targetName = tc.Ident.ToString();
-                        label = $"{targetName} passes";
-                    }
-                    field.AddLabel($"{label}");
+                    field.AddLabel(() => FormatLiveWaitingLabel(waypoint, locoId, wpId), UIPanelBuilder.Frequency.Periodic);
                     field.Spacer();
                     field.AddButtonCompact("Skip wait", delegate
                     {
@@ -3809,7 +3927,20 @@ namespace WaypointQueue.UI
                     t.horizontalAlignment = HorizontalAlignmentOptions.Center;
                 });
                 builder.Spacer(8f);
-                builder.AddField("Loader", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                builder.AddField("Loader", builder.HStack(row =>
+                {
+                    row.AddDropdown(labels, selectedIdx, i => selectedIdx = i).FlexibleWidth();
+                    row.Spacer(6f);
+                    row.AddButtonCompact("Locate", () =>
+                    {
+                        if (selectedIdx < 0 || selectedIdx >= stops.Count) return;
+                        Location loc = stops[selectedIdx].TrackLocation;
+                        if (loc.IsValid)
+                        {
+                            CameraSelector.shared.JumpToPoint(loc.GetPosition(), loc.GetRotation(), CameraSelector.CameraIdentifier.Strategy);
+                        }
+                    }).Tooltip("Jump to loader", "Move the camera to inspect this fuel/water loader.");
+                }));
                 builder.AddField("Refuel when", builder.AddDropdown(thresholdLabels, thresholdIdx, i => thresholdIdx = i));
                 builder.AddLabel("<size=82%><color=#9a9a9a>Sorted nearest first. Choose \"Only below 50%\" for repeating loops so it only stops when fuel is low.</color></size>");
                 builder.Spacer(12f);

@@ -1117,24 +1117,113 @@ namespace WaypointQueue
 
         public void FlipWaypointPose(ManagedWaypoint waypoint)
         {
+            FlipWaypointOrientation(waypoint, flipArrivingEnd: true, flipBodySide: false);
+        }
+
+        public void FlipWaypointBodySide(ManagedWaypoint waypoint)
+        {
+            FlipWaypointOrientation(waypoint, flipArrivingEnd: false, flipBodySide: true);
+        }
+
+        private void FlipWaypointOrientation(ManagedWaypoint waypoint, bool flipArrivingEnd, bool flipBodySide)
+        {
             if (waypoint == null || waypoint.IsTurntableOrder || waypoint.IsStationOrder) return;
             LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            BaseLocomotive loco = state?.Locomotive;
+            if (loco == null) return;
+
             _undoService?.RecordSnapshot(state);
 
-            waypoint.PoseIndex = -1;
-            waypoint.ArrivingEnd = waypoint.ArrivingEnd switch
+            // Restore the original mark location if AE previously shifted LocationString
+            if (!string.IsNullOrEmpty(waypoint.MarkLocationString))
             {
-                WaypointEnd.A => WaypointEnd.B,
-                WaypointEnd.B => WaypointEnd.A,
-                _ => WaypointEnd.B
-            };
-            BodyToward sideA = WaypointPose.ToBodyToward(TrackSegment.End.A);
-            BodyToward sideB = WaypointPose.ToBodyToward(TrackSegment.End.B);
-            if (waypoint.BodyToward == sideA) waypoint.BodyToward = sideB;
-            else if (waypoint.BodyToward == sideB) waypoint.BodyToward = sideA;
+                try
+                {
+                    Location originalMark = Graph.Shared.ResolveLocationString(waypoint.MarkLocationString);
+                    if (originalMark.IsValid)
+                        waypoint.OverwriteLocation(originalMark);
+                }
+                catch { }
+            }
+
+            // Resolve the current effective (arrivingEnd, bodyToward) before flipping so the first click ALWAYS flips cleanly
+            WaypointEnd currentEnd = waypoint.ArrivingEnd;
+            BodyToward currentBody = waypoint.BodyToward;
+            var view = Graph.Shared.Current;
+
+            if (waypoint.PoseIndex >= 0 && waypoint.PoseIndex < WaypointPoseCycle.Options.Length)
+            {
+                var poseOption = WaypointPoseCycle.Options[waypoint.PoseIndex];
+                var nearSide = WaypointPoseCycle.NearSideOf(view, waypoint.Location, loco, out _);
+                (currentEnd, currentBody) = poseOption.ToOrderFields(loco, nearSide);
+            }
+
+            ConsistEnd currentFront = PosedWaypoint.FrontEnd(loco);
+            if (waypoint.LocomotiveFrontEnd.HasValue && waypoint.LocomotiveFrontEnd.Value != currentFront)
+            {
+                currentEnd = PosedWaypoint.Flipped(currentEnd);
+            }
+
+            if (currentEnd == WaypointEnd.Nearest)
+            {
+                // Infer which end of the train would naturally arrive first so flipping goes to the opposite end
+                List<Car> coupled = [.. loco.EnumerateCoupled(Car.LogicalEnd.A)];
+                Vector3 wpPos = waypoint.Location.GetPosition();
+                float distA = Vector3.Distance(coupled[0].LocationF.GetPosition(), wpPos);
+                float distB = Vector3.Distance(coupled[coupled.Count - 1].LocationF.GetPosition(), wpPos);
+                currentEnd = distA <= distB ? WaypointEnd.A : WaypointEnd.B;
+            }
+
+            if (currentBody == BodyToward.Unspecified)
+            {
+                TrackSegment.End nearSide = WaypointPoseCycle.NearSideOf(view, waypoint.Location, loco, out _);
+                currentBody = WaypointPose.ToBodyToward(nearSide);
+            }
+
+            if (flipArrivingEnd)
+            {
+                currentEnd = currentEnd == WaypointEnd.A ? WaypointEnd.B : WaypointEnd.A;
+            }
+            if (flipBodySide)
+            {
+                BodyToward sideA = WaypointPose.ToBodyToward(TrackSegment.End.A);
+                BodyToward sideB = WaypointPose.ToBodyToward(TrackSegment.End.B);
+                currentBody = currentBody == sideA ? sideB : sideA;
+            }
+
+            waypoint.PoseIndex = -1;
+            waypoint.ArrivingEnd = currentEnd;
+            waypoint.BodyToward = currentBody;
+            waypoint.LocomotiveFrontEnd = currentFront;
 
             UpdateWaypoint(waypoint);
             ConsistForecastService.InvalidateCache();
+
+            // If this is the active waypoint #1 and the queue isn't paused, immediately re-send to AE
+            bool isActive = state.UnresolvedWaypoint != null && state.UnresolvedWaypoint.Id == waypoint.Id;
+            if (isActive && !state.IsPaused)
+            {
+                var helper = _autoEngineerService.GetOrdersHelper(loco);
+                if (_autoEngineerService.IsInWaypointMode(helper))
+                {
+                    SendToFirstWaypoint(state, helper);
+                }
+            }
+
+            if (ModLocator.Loader.WaypointPreviewer != null && ModLocator.Loader.WaypointPreviewer.IsDisplayingPreview(waypoint))
+            {
+                ModLocator.Loader.WaypointPreviewer.ShowWaypointPreview(waypoint);
+            }
+
+            if (flipArrivingEnd)
+            {
+                bool frontArrives = (currentEnd == WaypointEnd.A) == (currentFront == ConsistEnd.A);
+                global::UI.Common.Toast.Present($"Arriving end flipped: {(frontArrives ? "Front" : "Rear")} of train leads");
+            }
+            else if (flipBodySide)
+            {
+                global::UI.Common.Toast.Present("Flipped train body side at waypoint");
+            }
         }
 
         private static List<ManagedWaypoint> CopyWaypointsRemappingLinks(IEnumerable<ManagedWaypoint> source, BaseLocomotive loco)

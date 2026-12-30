@@ -56,6 +56,14 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.1 (2026-12-29)
+- **Fixed periodic UI flicker & closing menus:**
+  - Stopped `WaypointWindow` from rebuilding when *other* locomotives update their queues in the background (while on the Queue tab).
+  - Live waiting/charging status updates (`Charging air`, `Loading`, `Repairing`, `MoW`, `Boarding`, `Waiting for train`, etc.) now update in place via `UIPanelBuilder.Frequency.Periodic` instead of saving state and rebuilding the waypoint card every 1.5 s.
+  - Added an open-dropdown guard that defers any incoming UI rebuild until open gear/dropdown menus close, so menus never snap shut while you're using them.
+- **Disambiguated multi-loader towns in `+ Refuel` (e.g. Bryson water towers):** Loaders now include landmark and compass hints (such as `[by coal, west]` / `[by station, east]` / `[by turntable]` / track name) plus a **`Locate`** button right inside the `+ Refuel` modal to jump the camera straight to the selected loader.
+- **Fixed `Flip arriving end` (and added `Flip body side`):** `Flip arriving end` now resolves the effective current orientation (including `PoseIndex` and `Nearest`), flips only the arriving end while preserving `BodyToward` and updating `LocomotiveFrontEnd`, restores `MarkLocationString`, immediately re-dispatches to Auto Engineer if active, and refreshes the footprint preview. Also added **`Flip body side`** right beside it in the waypoint `⋯` menu.
+
 ### 0.9.0 (2026-12-28)
 - **Multi-Train Dispatching & Coordination:**
   - **Active Fleet / Dispatcher Overview tab (`Fleet (N)`):** Switch between **Queue** and **Fleet** at the top of the Waypoints window to see every active locomotive at once (priority tier, waypoint count, live AE status, trip ETA, `[Paused]` / `[Yielding]` / `[Waiting]` / `[STUCK]` / `[ERR]` badges) with inline **Open**, **Jump**, **Pause / Start**, and **Skip** controls.

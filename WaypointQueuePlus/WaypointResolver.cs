@@ -673,8 +673,7 @@ namespace WaypointQueue
                 if (!_lastPsiLabelUpdateByWpId.TryGetValue(wp.Id, out float last) || now - last >= 1.5f)
                 {
                     _lastPsiLabelUpdateByWpId[wp.Id] = now;
-                    wp.StatusLabel = $"Charging air ({minPsi:0} / {targetPsi} psi)";
-                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    SetLiveStatusLabelOnly(wp, $"Charging air ({minPsi:0} / {targetPsi} psi)");
                 }
                 return false;
             }
@@ -888,11 +887,28 @@ namespace WaypointQueue
             if (!_lastWaitLabelUpdateByWpId.TryGetValue(wp.Id, out float last) || now - last >= 1.5f)
             {
                 _lastWaitLabelUpdateByWpId[wp.Id] = now;
-                if (wp.StatusLabel != statusText)
-                {
-                    wp.StatusLabel = statusText;
-                    WaypointQueueController.Shared.UpdateWaypoint(wp);
-                }
+                SetLiveStatusLabelOnly(wp, statusText);
+            }
+        }
+
+        /// <summary>
+        /// Updates the live StatusLabel text in memory without triggering a full queue save / UI rebuild,
+        /// preventing periodic card flicker and closing open dropdown menus while waiting.
+        /// WaypointWindow reads live status labels via UIPanelBuilder.Frequency.Periodic.
+        /// </summary>
+        private static void SetLiveStatusLabelOnly(ManagedWaypoint wp, string statusText)
+        {
+            if (wp == null || wp.StatusLabel == statusText)
+                return;
+            wp.StatusLabel = statusText;
+            if (!string.IsNullOrEmpty(wp.LocomotiveId) && State.ModStateManager.Shared != null
+                && State.ModStateManager.Shared.LocoWaypointStates.TryGetValue(wp.LocomotiveId, out var state))
+            {
+                if (state.UnresolvedWaypoint != null && state.UnresolvedWaypoint.Id == wp.Id)
+                    state.UnresolvedWaypoint.StatusLabel = statusText;
+                var inList = state.Waypoints?.FirstOrDefault(w => w != null && w.Id == wp.Id);
+                if (inList != null)
+                    inList.StatusLabel = statusText;
             }
         }
 
