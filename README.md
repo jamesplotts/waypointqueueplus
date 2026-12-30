@@ -57,6 +57,9 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 ## Changelog
 
 ### 0.9.4 (2026-12-30)
+- **Added `+ Here` (In-Place Actions at Current Position):**
+  - New **`+ Here`** button in the quick-add bar (and **`Insert action here above`** in every waypoint's `⋯` menu) lets you queue actions right where the train currently stands — or where the previous step leaves it — without placing a track waypoint: **Cut / uncouple cars here**, **Run around cars here**, **Wait until loaded / unloaded here**, **Wait here**, **Enable MoW & work here**, or a **Blank action here** to combine any orders.
+  - Configurable in-place steps (**Cut**, **Wait**, **Blank**) auto-expand and start paused when added at position #1 so you can choose cars/options before clicking **Start**, use clear **Front of train / Rear of train** cut labels, integrate with the consist forecast & ghost preview, and never send a movement waypoint to Auto Engineer.
 - **Fixed `Adjust waypoint` and `Insert waypoint above` click-through & Escape:**
   - Choosing **Adjust waypoint** or **Insert waypoint above** from a waypoint's `⋯` dropdown now claims the menu click and waits until mouse release finishes before starting `TrackLocationPicker`, preventing the dropdown click from immediately dropping/moving a waypoint onto whatever track was behind the menu.
   - Removed the duplicate `Transient` Escape handler registration in `WaypointPicker` so Railroader's native `ModalInteractionManager` Escape stack cleanly cancels picking on `Esc` without stack corruption.

@@ -1839,6 +1839,77 @@ namespace WaypointQueue
             }
         }
 
+        public ManagedWaypoint AddInPlaceWaypoint(BaseLocomotive loco, Action<ManagedWaypoint> configure, bool pauseIfFirst, string beforeWaypointId = null)
+        {
+            if (loco == null || !loco.LocationF.IsValid)
+                return null;
+
+            var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
+            if (ordersHelper.Mode != AutoEngineerMode.Waypoint)
+            {
+                int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, mph, null, null);
+            }
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
+            _undoService?.RecordSnapshot(state);
+            bool wasEmpty = state.Waypoints.Count == 0;
+            if (wasEmpty && state.IsPaused)
+                state.IsPaused = false;
+
+            Location loc = loco.LocationF.Clamped();
+            var orderWpt = new OrderWaypoint(Graph.LocationToString(loc), null);
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            {
+                ExecuteInPlace = true,
+                StopAtWaypoint = true,
+                CountUncoupledFromNearestToWaypoint = false, // default: cut from rear of train
+            };
+            configure?.Invoke(waypoint);
+
+            int insertIdx = state.Waypoints.Count;
+            if (!string.IsNullOrEmpty(beforeWaypointId))
+            {
+                int found = state.Waypoints.FindIndex(w => w.Id == beforeWaypointId);
+                if (found >= 0) insertIdx = found;
+            }
+
+            if (insertIdx == 0 && state.Waypoints.Count > 0)
+            {
+                ManagedWaypoint displaced = state.Waypoints[0];
+                if (displaced != null)
+                {
+                    displaced.StatusLabel = string.Empty;
+                    displaced.CurrentlyWaiting = false;
+                }
+            }
+
+            state.Waypoints.Insert(insertIdx, waypoint);
+
+            bool shouldPause = insertIdx == 0 && (pauseIfFirst || (wasEmpty && ShouldStartPausedForPlanning()));
+            if (shouldPause)
+            {
+                state.IsPaused = true;
+                waypoint.StatusLabel = pauseIfFirst ? "Paused (configure & Start)" : "Paused (planning)";
+                if (ordersHelper.Orders.Waypoint.HasValue)
+                {
+                    ordersHelper.ClearWaypoint();
+                }
+            }
+
+            ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            ConsistForecastService.InvalidateCache();
+
+            if (insertIdx == 0 && !state.IsPaused && _autoEngineerService.IsInWaypointMode(ordersHelper))
+            {
+                SendToFirstWaypoint(state, ordersHelper);
+            }
+
+            ModLocator.Loader.Log($"WQP: added in-place action at index {insertIdx} (paused={shouldPause}) for {loco.Ident}");
+            RestartCoroutine();
+            return waypoint;
+        }
+
         public void AddIndustryTrackWaypoint(BaseLocomotive loco, IEnumerable<TrackSpan> spans, string name = null)
         {
             if (loco == null || spans == null) return;
@@ -2088,6 +2159,23 @@ namespace WaypointQueue
                 state.UnresolvedWaypoint = waypoint;
                 ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
                 ModLocator.Loader.Log($"Starting turntable order for {state.Locomotive?.Ident} at {waypoint.TurntableId}");
+                return;
+            }
+
+            if (waypoint.ExecuteInPlace)
+            {
+                if (state.Locomotive != null && state.Locomotive.LocationF.IsValid)
+                {
+                    waypoint.OverwriteLocation(state.Locomotive.LocationF.Clamped());
+                }
+                waypoint.StatusLabel = "Executing here";
+                state.UnresolvedWaypoint = waypoint;
+                if (ordersHelper.Orders.Waypoint.HasValue)
+                {
+                    ordersHelper.ClearWaypoint();
+                }
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                ModLocator.Loader.Log($"WQP: executing in-place step {waypoint.Id} for {state.Locomotive?.Ident}");
                 return;
             }
 

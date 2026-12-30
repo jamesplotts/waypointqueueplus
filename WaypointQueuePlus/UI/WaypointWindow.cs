@@ -731,6 +731,9 @@ namespace WaypointQueue.UI
             builder.Spacer(5f);
             builder.HStack(row =>
             {
+                row.AddButtonCompact("+ Here", () => PresentAddInPlaceActionModal(selectedLocomotive))
+                    .Tooltip("Action at current position", "Add an in-place step right where the train stands (cut cars, run around, wait, MoW, etc.) without setting a track waypoint.");
+                row.Spacer(4f);
                 row.AddButtonCompact("+ Track", () => PresentAddIndustryTrackModal(selectedLocomotive))
                     .Tooltip("Add track or station", "Append an industry track, passenger station, or repair track without moving the camera.");
                 row.Spacer(4f);
@@ -1507,6 +1510,7 @@ namespace WaypointQueue.UI
             var jumpToWaypointRow = new DropdownMenu.RowData("Jump to waypoint", "");
             var makeNextWaypointRow = new DropdownMenu.RowData("Make next waypoint", "Moves this waypoint to after current waypoint");
             var insertWaypointAbove = new DropdownMenu.RowData("Insert waypoint above", "");
+            var insertHereAboveRow = new DropdownMenu.RowData("Insert action here above", "Insert an in-place step (cut, wait, run around, etc.) right before this step");
             var adjustWaypointRow = new DropdownMenu.RowData("Adjust waypoint", "");
             var flipEndRow = new DropdownMenu.RowData("Flip arriving end", "Reverse which end of the train leads into this waypoint");
             var flipSideRow = new DropdownMenu.RowData("Flip body side", "Extend the train body to the opposite side of this waypoint mark");
@@ -1520,8 +1524,15 @@ namespace WaypointQueue.UI
             // Ordering
             options.Add(jumpToWaypointRow);
             options.Add(insertWaypointAbove);
-            options.Add(adjustWaypointRow);
-            if (!isRouteWindow && !waypoint.IsTurntableOrder && !waypoint.IsStationOrder)
+            if (!isRouteWindow && waypoint.Locomotive != null)
+            {
+                options.Add(insertHereAboveRow);
+            }
+            if (!waypoint.ExecuteInPlace)
+            {
+                options.Add(adjustWaypointRow);
+            }
+            if (!isRouteWindow && !waypoint.IsTurntableOrder && !waypoint.IsStationOrder && !waypoint.ExecuteInPlace)
             {
                 options.Add(flipEndRow);
                 options.Add(flipSideRow);
@@ -1568,6 +1579,11 @@ namespace WaypointQueue.UI
                 if (value == options.IndexOf(insertWaypointAbove))
                 {
                     WaypointPicker.Shared.StartInsertingWaypoint(beforeWaypoint: waypoint, onWaypointInsert: onWaypointInsert, isRouteWindow);
+                }
+
+                if (!isRouteWindow && value == options.IndexOf(insertHereAboveRow))
+                {
+                    PresentAddInPlaceActionModal(waypoint.Locomotive, beforeWaypointId: waypoint.Id);
                 }
 
                 if (value == options.IndexOf(adjustWaypointRow))
@@ -2035,8 +2051,11 @@ namespace WaypointQueue.UI
                 // Pickup and dropoff already have an implicit direction
                 if (!waypoint.WillPostCoupleCutDropoff && !waypoint.WillPostCoupleCutPickup)
                 {
+                    List<string> countFromOpts = waypoint.ExecuteInPlace
+                        ? ["Front of train", "Rear of train"]
+                        : ["Closest to waypoint", "Furthest from waypoint"];
                     builder.AddField($"Count cars from",
-                    builder.AddDropdown(["Closest to waypoint", "Furthest from waypoint"], waypoint.CountUncoupledFromNearestToWaypoint ? 0 : 1, (int value) =>
+                    builder.AddDropdown(countFromOpts, waypoint.CountUncoupledFromNearestToWaypoint ? 0 : 1, (int value) =>
                     {
                         waypoint.CountUncoupledFromNearestToWaypoint = !waypoint.CountUncoupledFromNearestToWaypoint;
                         onWaypointChange(waypoint);
@@ -2206,7 +2225,9 @@ namespace WaypointQueue.UI
         private UIPanelBuilder BuildCutBlockFromField(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
             string cutBlockLabel = "Cut block from";
-            List<string> cutBlockFromOptions = ["Closest end to waypoint", "Furthest end from waypoint"];
+            List<string> cutBlockFromOptions = waypoint.ExecuteInPlace
+                ? ["Front of train", "Rear of train"]
+                : ["Closest end to waypoint", "Furthest end from waypoint"];
 
             if (waypoint.WillPostCoupleCutDropoff || waypoint.WillPostCoupleCutPickup)
             {
@@ -2329,8 +2350,11 @@ namespace WaypointQueue.UI
             // Pickup and dropoff already have an implicit direction
             if (!waypoint.WillPostCoupleCutDropoff && !waypoint.WillPostCoupleCutPickup)
             {
+                List<string> dirOpts = waypoint.ExecuteInPlace
+                    ? ["Toward front of train", "Toward rear of train"]
+                    : ["Toward waypoint", "Away from waypoint"];
                 builder.AddField($"Direction to cut",
-                builder.AddDropdown(["Toward waypoint", "Away from waypoint"], waypoint.CountUncoupledFromNearestToWaypoint ? 0 : 1, (int value) =>
+                builder.AddDropdown(dirOpts, waypoint.CountUncoupledFromNearestToWaypoint ? 0 : 1, (int value) =>
                 {
                     waypoint.CountUncoupledFromNearestToWaypoint = !waypoint.CountUncoupledFromNearestToWaypoint;
                     onWaypointChange(waypoint);
@@ -3403,6 +3427,7 @@ namespace WaypointQueue.UI
         private string BuildCompactSummaryLine(ManagedWaypoint waypoint, int index, bool isRouteWindow)
         {
             var badges = new List<string>();
+            if (waypoint.ExecuteInPlace) badges.Add("<color=#60e0d0>[Here]</color>");
             if (waypoint.IsTurntableOrder) badges.Add("<color=#d4a4ff>[Turn]</color>");
             if (waypoint.IsStationOrder) badges.Add("<color=#7cc4ff>[Station]</color>");
             if (waypoint.HasAnyCouplingOrders) badges.Add("<color=#ffc060>[Couple]</color>");
@@ -4863,6 +4888,135 @@ namespace WaypointQueue.UI
                     });
                 });
             }, false, 600);
+        }
+
+        private void PresentAddInPlaceActionModal(BaseLocomotive loco, string beforeWaypointId = null)
+        {
+            if (loco == null) return;
+
+            void AddAndExpand(Action<ManagedWaypoint> configure, bool pauseIfFirst, bool autoExpand, string toastIfPaused = null)
+            {
+                ManagedWaypoint added = WaypointQueueController.Shared.AddInPlaceWaypoint(loco, configure, pauseIfFirst, beforeWaypointId);
+                if (added != null && autoExpand)
+                {
+                    _expandedWaypointIds.Add(added.Id);
+                    _collapsedWaypointIds.Remove(added.Id);
+                    RebuildWithScroll();
+                }
+                if (added != null && !string.IsNullOrEmpty(toastIfPaused))
+                {
+                    var st = ModStateManager.Shared?.GetLocoWaypointState(loco.id);
+                    if (st != null && st.IsPaused)
+                    {
+                        Toast.Present(toastIfPaused);
+                    }
+                }
+            }
+
+            string title = string.IsNullOrEmpty(beforeWaypointId)
+                ? $"Action at current position — {loco.Ident}"
+                : $"Insert action here — {loco.Ident}";
+
+            ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
+            {
+                builder.AddLabel(title, t =>
+                {
+                    t.fontSize = 20f;
+                    t.horizontalAlignment = HorizontalAlignmentOptions.Center;
+                });
+                builder.Spacer(6f);
+                builder.AddLabel("<size=85%><color=#b0b0b0>Executes right where the train stands (or where the previous step stops) — no track waypoint needed.</color></size>");
+                builder.Spacer(8f);
+
+                builder.HStack(row =>
+                {
+                    row.AddButtonMedium("Cut / uncouple cars here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.UncouplingMode = (ManagedWaypoint.UncoupleMode)ModLocator.Settings.DefaultUncouplingMode;
+                            if (wp.UncouplingMode == ManagedWaypoint.UncoupleMode.None)
+                                wp.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
+                            if (wp.UncouplingMode == ManagedWaypoint.UncoupleMode.ByCount && wp.NumberOfCarsToCut <= 0)
+                                wp.NumberOfCarsToCut = 1;
+                        }, pauseIfFirst: true, autoExpand: true, toastIfPaused: "Added in-place cut (paused — choose cars to cut, then click Start).");
+                    }).Width(256f);
+                    row.Spacer(6f);
+                    row.AddButtonMedium("Run around cars here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.RunAroundMode = ManagedWaypoint.RunAroundSide.Auto;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                });
+
+                builder.Spacer(6f);
+                builder.HStack(row =>
+                {
+                    row.AddButtonMedium("Wait until loaded here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.WillWait = true;
+                            wp.WaitMode = ManagedWaypoint.WaitType.CarsLoaded;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                    row.Spacer(6f);
+                    row.AddButtonMedium("Wait until unloaded here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.WillWait = true;
+                            wp.WaitMode = ManagedWaypoint.WaitType.CarsUnloaded;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                });
+
+                builder.Spacer(6f);
+                builder.HStack(row =>
+                {
+                    row.AddButtonMedium("Wait here (configure…)", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.WillWait = true;
+                            wp.WaitMode = ManagedWaypoint.WaitType.Duration;
+                            wp.WaitForDurationMinutes = 10;
+                        }, pauseIfFirst: true, autoExpand: true, toastIfPaused: "Added in-place wait (paused — configure wait mode, then click Start).");
+                    }).Width(256f);
+                    row.Spacer(6f);
+                    row.AddButtonMedium("Enable MoW & work here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.MowAction = ManagedWaypoint.MowWorkCarAction.Enable;
+                            wp.WillWait = true;
+                            wp.WaitMode = ManagedWaypoint.WaitType.MowWorkDone;
+                            wp.MowContinueIfOutOfMaterials = true;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                });
+
+                builder.Spacer(6f);
+                builder.AddButtonMedium("Blank action here (combine Cut / Wait / Couple / MoW / Speed)", () =>
+                {
+                    dismiss();
+                    AddAndExpand(_ => { }, pauseIfFirst: true, autoExpand: true, toastIfPaused: "Added in-place step (paused — add actions, then click Start).");
+                }).Width(518f);
+
+                builder.Spacer(10f);
+                builder.AlertButtons(btns =>
+                {
+                    btns.AddButtonMedium("Cancel", dismiss);
+                });
+            }, false, 560);
         }
     }
 }

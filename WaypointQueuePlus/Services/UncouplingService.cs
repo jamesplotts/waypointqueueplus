@@ -415,8 +415,18 @@ namespace WaypointQueue
 
         private List<Car> GetConsistForCutFromEnd(ManagedWaypoint wp)
         {
-            (LogicalEnd nearEnd, LogicalEnd farEnd) = carService.GetEndsRelativeToLocation(wp.Locomotive, wp.Location);
-            LogicalEnd directionToCountCars = wp.CountUncoupledFromNearestToWaypoint ? nearEnd : farEnd;
+            LogicalEnd directionToCountCars;
+            if (wp.ExecuteInPlace && wp.Locomotive != null)
+            {
+                directionToCountCars = wp.CountUncoupledFromNearestToWaypoint
+                    ? wp.Locomotive.EndToLogical(Car.End.F)
+                    : wp.Locomotive.EndToLogical(Car.End.R);
+            }
+            else
+            {
+                (LogicalEnd nearEnd, LogicalEnd farEnd) = carService.GetEndsRelativeToLocation(wp.Locomotive, wp.Location);
+                directionToCountCars = wp.CountUncoupledFromNearestToWaypoint ? nearEnd : farEnd;
+            }
 
             List<Car> consistFromEnd = carService.EnumerateCoupled(wp.Locomotive, directionToCountCars);
             return consistFromEnd;

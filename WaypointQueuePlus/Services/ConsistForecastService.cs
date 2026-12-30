@@ -298,7 +298,7 @@ namespace WaypointQueue.Services
                 // Pure move / wait / refuel / station step: still place the train spots on track for hover ghost!
                 if (!changesConsist)
                 {
-                    Place(wp);
+                    if (!wp.ExecuteInPlace) Place(wp);
                     return null;
                 }
 
@@ -310,7 +310,7 @@ namespace WaypointQueue.Services
                 }
                 else
                 {
-                    Place(wp);
+                    if (!wp.ExecuteInPlace) Place(wp);
                     if (wp.HasAnyUncouplingOrders)
                     {
                         ApplyUncoupling(wp, result, isFirst);
@@ -1026,6 +1026,8 @@ namespace WaypointQueue.Services
             private bool CutFromFront(ManagedWaypoint wp, bool isFirst, out bool guessed)
             {
                 guessed = false;
+                if (wp.ExecuteInPlace)
+                    return wp.CountUncoupledFromNearestToWaypoint;
                 bool? explicitFront = ArrivingFront(wp);
                 if (explicitFront.HasValue)
                     return wp.CountUncoupledFromNearestToWaypoint ? explicitFront.Value : !explicitFront.Value;

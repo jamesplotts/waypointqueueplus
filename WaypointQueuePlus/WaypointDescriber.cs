@@ -85,9 +85,13 @@ namespace WaypointQueue
                 steps.Add("start Conductor");
 
             if (steps.Count == 0)
-                steps.Add(waypoint.StopAtWaypoint ? "stop" : "pass");
+                steps.Add(waypoint.ExecuteInPlace ? "action" : (waypoint.StopAtWaypoint ? "stop" : "pass"));
 
-            if (waypoint.IsStationOrder)
+            if (waypoint.ExecuteInPlace)
+            {
+                steps[0] += " here";
+            }
+            else if (waypoint.IsStationOrder)
             {
                 var stop = PassengerService.FindStop(waypoint.StationId);
                 string stationName = stop?.DisplayName ?? PassengerService.GetStationName(waypoint.StationId);

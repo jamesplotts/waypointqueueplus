@@ -504,6 +504,9 @@ namespace WaypointQueue
         [JsonIgnore]
         public bool IsTurntableOrder => !string.IsNullOrEmpty(TurntableId);
 
+        // Execute orders at the train's current position without sending a movement waypoint to AE
+        public bool ExecuteInPlace { get; set; }
+
         // Passenger station order
         public string StationId { get; set; } = string.Empty;
         public string StationTrackSpanId { get; set; } = string.Empty;
@@ -948,6 +951,7 @@ namespace WaypointQueue
                    TurntableTenderFirst == other.TurntableTenderFirst &&
                    (TurntableRunState ?? "") == (other.TurntableRunState ?? "") &&
                    HasCompletedTurntable == other.HasCompletedTurntable &&
+                   ExecuteInPlace == other.ExecuteInPlace &&
                    (StationId ?? "") == (other.StationId ?? "") &&
                    (StationTrackSpanId ?? "") == (other.StationTrackSpanId ?? "") &&
                    MoveTrainPastWaypoint == other.MoveTrainPastWaypoint &&
@@ -1080,6 +1084,7 @@ namespace WaypointQueue
                 [ValueKeys.TurntableTenderFirst] = Value.Bool(TurntableTenderFirst),
                 [ValueKeys.TurntableRunState] = Value.String(TurntableRunState ?? ""),
                 [ValueKeys.HasCompletedTurntable] = Value.Bool(HasCompletedTurntable),
+                [ValueKeys.ExecuteInPlace] = Value.Bool(ExecuteInPlace),
                 [ValueKeys.StationId] = Value.String(StationId ?? ""),
                 [ValueKeys.StationTrackSpanId] = Value.String(StationTrackSpanId ?? ""),
                 [ValueKeys.ExcludeMatchingCarsFromCut] = Value.Bool(ExcludeMatchingCarsFromCut),
@@ -1347,6 +1352,8 @@ namespace WaypointQueue
                 waypoint.TurntableExitIndex = ttExitVal.IntValue;
             if (dict.TryGetValue(ValueKeys.TurntableTenderFirst, out Value ttTenderVal) && !ttTenderVal.IsNull)
                 waypoint.TurntableTenderFirst = ttTenderVal.BoolValue;
+            if (dict.TryGetValue(ValueKeys.ExecuteInPlace, out Value inPlaceVal) && !inPlaceVal.IsNull)
+                waypoint.ExecuteInPlace = inPlaceVal.BoolValue;
             if (dict.TryGetValue(ValueKeys.TurntableRunState, out Value ttStateVal) && !ttStateVal.IsNull)
                 waypoint.TurntableRunState = ttStateVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.HasCompletedTurntable, out Value ttDoneVal) && !ttDoneVal.IsNull)
@@ -1463,6 +1470,7 @@ namespace WaypointQueue
             internal static string TurntableTenderFirst = "wqp_turntable_tender_first";
             internal static string TurntableRunState = "wqp_turntable_run_state";
             internal static string HasCompletedTurntable = "wqp_has_completed_turntable";
+            internal static string ExecuteInPlace = "wqp_execute_in_place";
             internal static string StationId = "wqp_station_id";
             internal static string StationTrackSpanId = "wqp_station_track_span_id";
             internal static string MoveTrainPastWaypoint = "move_train_past_waypoint";
