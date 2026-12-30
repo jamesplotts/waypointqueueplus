@@ -64,6 +64,10 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
   - `Adjust waypoint` now preserves `LocomotiveFrontEnd`, `MarkLocationString`, and `RequiredTurns`, clears stale errors, and immediately re-dispatches to Auto Engineer when adjusting active waypoint #1.
   - `Insert waypoint above` at position #1 now immediately dispatches the newly inserted waypoint to Auto Engineer when the queue is running.
 
+- **Smarter turntable approach & alternate-lead rerouting:**
+  - `TurntableRunner` now checks **both** starting directions (`Forward` and `!Forward`) when planning entry onto the bridge (previously `PosedWaypoint.Plan` only checked `Orders.Forward`, causing immediate failure when a car sat on the direct forward path and reversing out to a bypass was required).
+  - Ranks **all** turntable leads (preferring unoccupied leads first, testing both near and deeper lead points), automatically falls back to an unposed **`Approaching`** step onto the lead when a direct posed bridge route through a busy yard can't be planned, and switches to alternate leads if the first lead is blocked instead of failing immediately.
+
 ### 0.9.3 (2026-12-30)
 - **Wait until loaded / unloaded reliability & configurable timeouts:**
   - Changed the default **Wait until loaded/unloaded/repaired stall timeout** to **Never (wait forever)** so trains never abort or leave early during slow industry loading (configurable `Never` or `2–24 game hrs` in **WQP Settings → Routing & Conductor**).

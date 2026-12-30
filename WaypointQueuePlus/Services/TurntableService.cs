@@ -223,6 +223,8 @@ namespace WaypointQueue.Services
         private readonly string _saved;
         private readonly Action<string> _save;
 
+        private readonly List<TurntablePitTrack> _candidateLeads = [];
+        private int _candidateLeadIndex;
         private TurntablePitTrack _entry;
         private Phase _phase;
         private int _targetStop;
@@ -236,10 +238,11 @@ namespace WaypointQueue.Services
 
         private enum Phase
         {
-            Lining,
-            Entering,
-            Turning,
-            Leaving
+            Lining = 0,
+            Entering = 1,
+            Turning = 2,
+            Leaving = 3,
+            Approaching = 4
         }
 
         internal TurntableRunner(BaseLocomotive locomotive, TurntableSite site, TurntablePitTrack goal, bool tenderFirst, AutoEngineerService autoEngineerService, string savedState, Action<string> saveState)
@@ -262,6 +265,7 @@ namespace WaypointQueue.Services
         internal string Detail => Done || Problem != null ? null : _phase switch
         {
             Phase.Lining => "lining bridge",
+            Phase.Approaching => "approaching turntable",
             Phase.Entering => "entering bridge",
             Phase.Turning => "turning bridge",
             Phase.Leaving => "leaving bridge",
@@ -322,12 +326,37 @@ namespace WaypointQueue.Services
             }
 
             string failure = null;
-            TurntablePitTrack entry = TurntableService.TrackUnder(_site, _cars) ?? FindNearestLead(out failure);
-            if (entry == null)
+            _candidateLeads.Clear();
+            _candidateLeadIndex = 0;
+
+            TurntablePitTrack under = TurntableService.TrackUnder(_site, _cars);
+            if (under != null)
+            {
+                _candidateLeads.Add(under);
+            }
+            else
+            {
+                _candidateLeads.AddRange(FindCandidateLeads(out failure));
+            }
+
+            if (_candidateLeads.Count == 0)
             {
                 Fail($"Can't reach the {_site.Name}{(failure == null ? "" : $": {failure}")}");
                 return;
             }
+
+            BeginWithCurrentCandidate();
+        }
+
+        private void BeginWithCurrentCandidate()
+        {
+            if (_candidateLeadIndex < 0 || _candidateLeadIndex >= _candidateLeads.Count)
+            {
+                Fail($"Can't reach the {_site.Name}");
+                return;
+            }
+
+            TurntablePitTrack entry = _candidateLeads[_candidateLeadIndex];
             if (_goal != null && _goal.Index == entry.Index)
             {
                 Done = true;
@@ -335,8 +364,23 @@ namespace WaypointQueue.Services
             }
 
             _entry = entry;
+            _retries = 0;
+            _shift = 0f;
             if (_site.Turntable.IsLinedTo(entry.Node)) Enter();
             else Line(StopFacing(entry.Index, _site.Turntable.Angle), Phase.Lining);
+        }
+
+        private bool TryAdvanceCandidateLead(string reason)
+        {
+            _candidateLeadIndex++;
+            if (_candidateLeadIndex < _candidateLeads.Count)
+            {
+                TurntablePitTrack next = _candidateLeads[_candidateLeadIndex];
+                ModLocator.Loader.Log($"WQP Turntable {_site.Turntable.id}: {_locomotive.Ident} switching to alternate lead {next.Label} ({reason})");
+                BeginWithCurrentCandidate();
+                return true;
+            }
+            return false;
         }
 
         private bool TryResume()
@@ -387,6 +431,9 @@ namespace WaypointQueue.Services
                     if (Time.time - _phaseStarted >= TurnTimeout)
                         Fail($"The {_site.Name} didn't turn{BlockingReason()}");
                     return;
+                case Phase.Approaching:
+                    CheckApproaching();
+                    return;
                 case Phase.Entering:
                     CheckEntering();
                     return;
@@ -396,35 +443,57 @@ namespace WaypointQueue.Services
             }
         }
 
-        private TurntablePitTrack FindNearestLead(out string failure)
+        private List<TurntablePitTrack> FindCandidateLeads(out string failure)
         {
             failure = null;
             float length = AutoEngineerPlanner.CalculateTotalLength(_cars);
             bool forward = _autoEngineerService.GetOrdersHelper(_locomotive).Orders.Forward;
-            TurntablePitTrack best = null;
-            float bestDist = float.MaxValue;
+            HashSet<Car> ownSet = [.. _cars];
+            float deepOffset = Mathf.Clamp(length * 0.6f, 6f, 18f);
+            float[] offsets = [EntryOffset, deepOffset];
+
+            List<(TurntablePitTrack Track, bool Occupied, float Distance)> candidates = [];
 
             foreach (TurntablePitTrack track in _site.Tracks.Where(t => !t.Stall))
             {
-                Location? loc = _site.Turntable.PitLocation(track.Index, EntryOffset);
-                if (!loc.HasValue) continue;
-                OrderWaypoint wp = new(Graph.LocationToString(loc.Value), null);
-                foreach (bool dir in new[] { forward, !forward })
+                bool occupied = TurntableService.IsOccupied(track, ownSet);
+                float bestDist = float.MaxValue;
+
+                foreach (float offset in offsets)
                 {
-                    if (!AutoEngineerPlanner.TryPlanRoute(_locomotive, _cars, length, dir, wp, Graph.Shared, out _, out var route, out string msg, out float dist, out _))
+                    Location? loc = _site.Turntable.PitLocation(track.Index, offset);
+                    if (!loc.HasValue) continue;
+                    OrderWaypoint wp = new(Graph.LocationToString(loc.Value), null);
+                    foreach (bool dir in new[] { forward, !forward })
                     {
-                        failure ??= msg;
-                        continue;
+                        if (!AutoEngineerPlanner.TryPlanRoute(_locomotive, _cars, length, dir, wp, Graph.Shared, out _, out var route, out string msg, out float dist, out _))
+                        {
+                            failure ??= msg;
+                            continue;
+                        }
+                        if (route != null && route.Any(step => step.Location.segment == _site.Bridge))
+                            continue;
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                        }
                     }
-                    if (route != null && route.Any(step => step.Location.segment == _site.Bridge))
-                        continue;
-                    if (dist >= bestDist) continue;
-                    bestDist = dist;
-                    best = track;
+                    if (bestDist < float.MaxValue)
+                        break;
+                }
+
+                if (bestDist < float.MaxValue)
+                {
+                    candidates.Add((track, occupied, bestDist));
                 }
             }
-            if (best != null) failure = null;
-            return best;
+
+            if (candidates.Count > 0) failure = null;
+            return candidates
+                .OrderBy(c => c.Occupied ? 1 : 0)
+                .ThenBy(c => c.Distance)
+                .Select(c => c.Track)
+                .ToList();
         }
 
         private int StopFacing(int nodeIndex, float angle)
@@ -488,27 +557,100 @@ namespace WaypointQueue.Services
 
         private void Enter()
         {
-            OrderWaypoint? wp = BuildCenterWaypoint(out string message);
-            if (!wp.HasValue)
+            OrderWaypoint? wp = BuildCenterWaypoint(out string message, out bool? preferredForward);
+            if (wp.HasValue)
             {
-                Fail($"Can't enter the {_site.Name}{(message == null ? "" : $": {message}")}");
+                Send(wp.Value, Phase.Entering, preferredForward);
                 return;
             }
-            Send(wp.Value, Phase.Entering);
+
+            // If a direct posed route onto the bridge failed (e.g. yard cars on the direct track
+            // require a multi-switch detour), try an unposed approach onto the lead track first so
+            // Auto Engineer can route around obstacles before pulling onto the bridge.
+            if (_entry != null && !IsNearTrack(_entry) && TryBuildApproachWaypoint(_entry, out OrderWaypoint approachWp, out bool? approachForward))
+            {
+                ModLocator.Loader.Log($"WQP Turntable {_site.Turntable.id}: {_locomotive.Ident} routing to {_entry.Label} approach first ({message})");
+                Send(approachWp, Phase.Approaching, approachForward);
+                return;
+            }
+
+            if (TryAdvanceCandidateLead(message ?? "blocked"))
+            {
+                return;
+            }
+
+            Fail($"Can't enter the {_site.Name}{(message == null ? "" : $": {message}")}");
         }
 
-        private OrderWaypoint? BuildCenterWaypoint(out string message)
+        private bool IsNearTrack(TurntablePitTrack track)
+        {
+            if (track == null) return false;
+            if (_cars.Any(c => track.Segments.Contains(c.LocationA.segment) || track.Segments.Contains(c.LocationB.segment)))
+                return true;
+            if (track.Node == null) return false;
+            float maxDist = AutoEngineerPlanner.CalculateTotalLength(_cars) + 15f;
+            return Vector3.Distance(_locomotive.LocationF.GetPosition(), track.Node.Position) <= maxDist;
+        }
+
+        private bool TryBuildApproachWaypoint(TurntablePitTrack track, out OrderWaypoint approachWp, out bool? preferredForward)
+        {
+            approachWp = default;
+            preferredForward = null;
+            if (track == null) return false;
+
+            float length = AutoEngineerPlanner.CalculateTotalLength(_cars);
+            bool forward = _autoEngineerService.GetOrdersHelper(_locomotive).Orders.Forward;
+            float[] offsets = [EntryOffset, Mathf.Clamp(length * 0.6f, 6f, 18f)];
+
+            OrderWaypoint? bestWp = null;
+            bool? bestDir = null;
+            float bestDist = float.MaxValue;
+
+            foreach (float offset in offsets)
+            {
+                Location? loc = _site.Turntable.PitLocation(track.Index, offset);
+                if (!loc.HasValue) continue;
+                OrderWaypoint candidate = new(Graph.LocationToString(loc.Value), null);
+                foreach (bool dir in new[] { forward, !forward })
+                {
+                    if (!AutoEngineerPlanner.TryPlanRoute(_locomotive, _cars, length, dir, candidate, Graph.Shared, out _, out var route, out _, out float dist, out _))
+                        continue;
+                    if (route != null && route.Any(step => step.Location.segment == _site.Bridge))
+                        continue;
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestWp = candidate;
+                        bestDir = dir;
+                    }
+                }
+                if (bestWp.HasValue)
+                    break;
+            }
+
+            if (!bestWp.HasValue) return false;
+            approachWp = bestWp.Value;
+            preferredForward = bestDir;
+            return true;
+        }
+
+        private OrderWaypoint? BuildCenterWaypoint(out string message, out bool? preferredForward)
         {
             message = null;
+            preferredForward = null;
             Graph graph = Graph.Shared;
             var view = graph.Current;
             TrackSegment bridge = _site.Bridge;
+            float totalLength = AutoEngineerPlanner.CalculateTotalLength(_cars);
+            bool currentForward = _autoEngineerService.GetOrdersHelper(_locomotive).Orders.Forward;
             float wheelbase = CalculateWheelbase(_cars, out float overhangA, out float overhangB);
             Location center = view.LocationByMoving(new Location(bridge, bridge.GetLength() / 2f, TrackSegment.End.A), _shift, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
             Vector3 centerPos = graph.GetPosition(center);
 
-            PlacementPlan? best = null;
+            OrderWaypoint? bestWp = null;
+            bool? bestForward = null;
             float bestScore = float.MaxValue;
+
             foreach (WaypointEnd end in new[] { WaypointEnd.A, WaypointEnd.B })
             {
                 // Place the leading coupler so the wheel-to-wheel span is centered on the bridge,
@@ -529,23 +671,79 @@ namespace WaypointQueue.Services
                     {
                         continue;
                     }
-                    PlacementPlan plan = PosedWaypoint.Plan(_locomotive, view, mark, null, end, WaypointPose.ToBodyToward(mark.end.Flipped()));
-                    if (!plan.IsPlanned || !plan.Waypoint.HasValue)
-                    {
-                        message ??= plan.Message;
-                        continue;
-                    }
+
+                    BodyToward bodyToward = WaypointPose.ToBodyToward(mark.end.Flipped());
                     float actualReach = Vector3.Distance(centerPos, graph.GetPosition(moved));
                     float clampPenalty = Mathf.Max(0f, targetReach - actualReach) * 50f;
-                    float score = plan.RouteDistance + clampPenalty;
-                    if (best.HasValue && score >= bestScore) continue;
-                    best = plan;
-                    bestScore = score;
+
+                    PlacementPlan plan = PosedWaypoint.Plan(_locomotive, view, mark, null, end, bodyToward);
+                    if (plan.IsPlanned && plan.Waypoint.HasValue)
+                    {
+                        float score = plan.RouteDistance + clampPenalty;
+                        if (score < bestScore)
+                        {
+                            bestWp = plan.Waypoint.Value;
+                            bestForward = currentForward;
+                            bestScore = score;
+                        }
+                        continue;
+                    }
+
+                    message ??= plan.Message;
+
+                    // PosedWaypoint.Plan only tries Orders.Forward; if the direct path in that
+                    // direction is blocked by cars, try planning from the opposite starting direction
+                    // so Auto Engineer can reverse out and reroute around the obstacle.
+                    try
+                    {
+                        OrderWaypoint posedCandidate = PosedWaypoint.Order(_locomotive, view, mark, end, bodyToward, null, null, null);
+                        if (AutoEngineerPlanner.TryPlanRoute(_locomotive, _cars, totalLength, !currentForward, posedCandidate, view, out _, out _, out string revMsg, out float revDist, out _))
+                        {
+                            float score = revDist + clampPenalty;
+                            if (score < bestScore)
+                            {
+                                bestWp = posedCandidate;
+                                bestForward = !currentForward;
+                                bestScore = score;
+                            }
+                        }
+                        else
+                        {
+                            message ??= revMsg;
+                        }
+                    }
+                    catch { }
                 }
             }
-            if (!best.HasValue) return null;
+
+            if (!bestWp.HasValue) return null;
             message = null;
-            return best.Value.Waypoint;
+            preferredForward = bestForward;
+            return bestWp;
+        }
+
+        private void CheckApproaching()
+        {
+            if (WasTakenOver(out bool ours)) return;
+            float elapsed = Time.time - _phaseStarted;
+            if (!_locomotive.IsStopped(SettleSeconds)) return;
+            if (!_moved && elapsed < StartSeconds) return;
+
+            if (IsNearTrack(_entry))
+            {
+                if (ours) _autoEngineerService.GetOrdersHelper(_locomotive).ClearWaypoint();
+                if (_site.Turntable.IsLinedTo(_entry.Node)) Enter();
+                else Line(StopFacing(_entry.Index, _site.Turntable.Angle), Phase.Lining);
+                return;
+            }
+
+            if (ours && elapsed < MoveTimeout)
+                return;
+
+            if (TryAdvanceCandidateLead("approach interrupted"))
+                return;
+
+            Fail($"Didn't reach {_entry?.Label ?? "lead"} on the {_site.Name}");
         }
 
         private void CheckEntering()
@@ -562,9 +760,17 @@ namespace WaypointQueue.Services
                 Turn();
                 return;
             }
-            if (ours && !Touching())
+            if (!Touching())
             {
-                if (elapsed >= MoveTimeout) Fail($"Didn't reach the {_site.Name}");
+                if (ours && elapsed < MoveTimeout)
+                    return;
+
+                // Stopped off the bridge (e.g. AE dropped the route because a car blocked the lead):
+                // try an alternate lead instead of failing with a centering error.
+                if (TryAdvanceCandidateLead("path to bridge blocked"))
+                    return;
+
+                Fail($"Didn't reach the {_site.Name}");
                 return;
             }
 
@@ -649,9 +855,13 @@ namespace WaypointQueue.Services
             return true;
         }
 
-        private void Send(OrderWaypoint waypoint, Phase phase)
+        private void Send(OrderWaypoint waypoint, Phase phase, bool? preferredForward = null)
         {
             AutoEngineerOrdersHelper helper = _autoEngineerService.GetOrdersHelper(_locomotive);
+            if (preferredForward.HasValue && helper.Orders.Forward != preferredForward.Value)
+            {
+                helper.SetOrdersValue(null, preferredForward.Value, null, null, null);
+            }
             _autoEngineerService.SendToWaypoint(helper, waypoint);
             _locationString = waypoint.LocationString;
             _phase = phase;
