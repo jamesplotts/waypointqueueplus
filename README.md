@@ -56,6 +56,12 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.5 (2026-12-30)
+- **Coal before water on steam refueling:**
+  - **`+ Refuel`** now lists **Coal before Water** within each town (nearest town first) and adds a one-click **`Add Coal + Water`** button for steam locomotives that queues the coal tower first and its paired nearby water spout second.
+  - **`Quick Job`** automatically queues **Coal first, then Water** when a steam locomotive picks a coal tower with a water spout within 200 m.
+  - Nearby-loader auto-detection on placed waypoints prefers coal over water when both spouts are at the same spot.
+
 ### 0.9.4 (2026-12-30)
 - **Added `+ Here` (In-Place Actions at Current Position):**
   - New **`+ Here`** button in the quick-add bar (and **`Insert action here above`** in every waypoint's `⋯` menu) lets you queue actions right where the train currently stands — or where the previous step leaves it — without placing a track waypoint: **Cut / uncouple cars here**, **Run around cars here**, **Wait until loaded / unloaded here**, **Wait here**, **Enable MoW & work here**, or a **Blank action here** to combine any orders.

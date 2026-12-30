@@ -3984,8 +3984,12 @@ namespace WaypointQueue.UI
                 builder.FieldLabelWidth = 105f;
                 builder.AddField("Loader", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
                 builder.AddField("Refuel when", builder.AddDropdown(thresholdLabels, thresholdIdx, i => thresholdIdx = i));
-                builder.AddLabel("<size=82%><color=#9a9a9a>Sorted nearest first. Choose \"Only below 50%\" for repeating loops so it only stops when fuel is low.</color></size>");
+                builder.AddLabel("<size=82%><color=#9a9a9a>Sorted nearest town first with Coal before Water. Use \"Add Coal + Water\" on steam engines to queue coal first, then its paired water spout.</color></size>");
                 builder.Spacer(12f);
+                bool canPairCoalWater = loco.CarType.IsLocomotiveSteam
+                    && stops.Any(s => string.Equals(s.LoadId, RefuelService.CoalLoadId, StringComparison.OrdinalIgnoreCase))
+                    && stops.Any(s => string.Equals(s.LoadId, RefuelService.WaterLoadId, StringComparison.OrdinalIgnoreCase));
+
                 builder.AlertButtons(btns =>
                 {
                     btns.AddButtonMedium("Cancel", dismiss);
@@ -3998,6 +4002,21 @@ namespace WaypointQueue.UI
                             CameraSelector.shared.JumpToPoint(loc.GetPosition(), loc.GetRotation(), CameraSelector.CameraIdentifier.Strategy);
                         }
                     });
+                    if (canPairCoalWater)
+                    {
+                        btns.AddButtonMedium("Add Coal + Water", () =>
+                        {
+                            if (selectedIdx < 0 || selectedIdx >= stops.Count)
+                                return;
+                            if (RefuelService.TryFindCoalAndWaterPair(stops, stops[selectedIdx], out var coalStop, out var waterStop))
+                            {
+                                WaypointQueueController.Shared.AddRefuelStopWaypoint(loco, coalStop, thresholds[thresholdIdx]);
+                                WaypointQueueController.Shared.AddRefuelStopWaypoint(loco, waterStop, thresholds[thresholdIdx]);
+                                Toast.Present($"Queued Coal then Water at {coalStop.AreaName} for {loco.Ident}.");
+                            }
+                            dismiss();
+                        });
+                    }
                     btns.AddButtonMedium("Add Refuel Stop", () =>
                     {
                         if (selectedIdx < 0 || selectedIdx >= stops.Count)
@@ -4006,7 +4025,7 @@ namespace WaypointQueue.UI
                         dismiss();
                     });
                 });
-            }, false, 580);
+            }, false, 620);
         }
 
         private void BuildStationOrderSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
@@ -4789,16 +4808,39 @@ namespace WaypointQueue.UI
                         if (includeRefuel && refuelStops.Count > 0 && refuelIdx < refuelStops.Count)
                         {
                             var r = refuelStops[refuelIdx];
-                            built.Add(new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(r.TrackLocation.Clamped()), null))
+                            // For steam engines choosing a coal loader with a water spout nearby, queue Coal first then Water
+                            if (loco.CarType.IsLocomotiveSteam
+                                && string.Equals(r.LoadId, RefuelService.CoalLoadId, StringComparison.OrdinalIgnoreCase)
+                                && RefuelService.TryFindCoalAndWaterPair(refuelStops, r, out var coalS, out var waterS)
+                                && Vector3.Distance(coalS.GamePoint, waterS.GamePoint) <= 200f)
                             {
-                                SerializableRefuelPoint = new SerializableVector3(r.GamePoint.x, r.GamePoint.y, r.GamePoint.z),
-                                RefuelIndustryId = r.IndustryId,
-                                RefuelLoaderRegisteredId = r.LoaderRegisteredId,
-                                RefuelLoadId = r.LoadId,
-                                WillRefuel = true,
-                                RefuelBelowPercent = 50,
-                                StopAtWaypoint = true
-                            });
+                                foreach (var stopOpt in new[] { coalS, waterS })
+                                {
+                                    built.Add(new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(stopOpt.TrackLocation.Clamped()), null))
+                                    {
+                                        SerializableRefuelPoint = new SerializableVector3(stopOpt.GamePoint.x, stopOpt.GamePoint.y, stopOpt.GamePoint.z),
+                                        RefuelIndustryId = stopOpt.IndustryId,
+                                        RefuelLoaderRegisteredId = stopOpt.LoaderRegisteredId,
+                                        RefuelLoadId = stopOpt.LoadId,
+                                        WillRefuel = true,
+                                        RefuelBelowPercent = 50,
+                                        StopAtWaypoint = true
+                                    });
+                                }
+                            }
+                            else
+                            {
+                                built.Add(new ManagedWaypoint(loco, new global::Model.AI.OrderWaypoint(Graph.LocationToString(r.TrackLocation.Clamped()), null))
+                                {
+                                    SerializableRefuelPoint = new SerializableVector3(r.GamePoint.x, r.GamePoint.y, r.GamePoint.z),
+                                    RefuelIndustryId = r.IndustryId,
+                                    RefuelLoaderRegisteredId = r.LoaderRegisteredId,
+                                    RefuelLoadId = r.LoadId,
+                                    WillRefuel = true,
+                                    RefuelBelowPercent = 50,
+                                    StopAtWaypoint = true
+                                });
+                            }
                         }
 
                         if (built.Count == 0)

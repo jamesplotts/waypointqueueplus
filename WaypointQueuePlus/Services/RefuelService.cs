@@ -80,8 +80,8 @@ namespace WaypointQueue.Services
             }
 
             List<string> validLoads = locomotive.CarType.IsLocomotiveSteam
-                ? [WaterLoadId, CoalLoadId]
-                : (locomotive.CarType.IsLocomotiveDiesel ? [DieselLoadId] : [WaterLoadId, CoalLoadId, DieselLoadId]);
+                ? [CoalLoadId, WaterLoadId]
+                : (locomotive.CarType.IsLocomotiveDiesel ? [DieselLoadId] : [CoalLoadId, WaterLoadId, DieselLoadId]);
 
             Vector3 locoPos = locomotive.LocationF.GetPosition();
             HashSet<string> seenKeys = [];
@@ -189,8 +189,58 @@ namespace WaypointQueue.Services
                     r.OutOfStock));
             }
 
-            results.Sort((a, b) => a.DistanceMeters.CompareTo(b.DistanceMeters));
+            // Sort nearest town first; within the same town, list Coal before Water so steam
+            // locomotives refuel coal first (where a water tower is usually right beside it).
+            if (locomotive.CarType.IsLocomotiveSteam)
+            {
+                Dictionary<string, float> areaMinDist = results
+                    .GroupBy(r => r.AreaName ?? "", StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Min(x => x.DistanceMeters), StringComparer.OrdinalIgnoreCase);
+
+                results = results
+                    .OrderBy(r => areaMinDist.TryGetValue(r.AreaName ?? "", out float md) ? md : r.DistanceMeters)
+                    .ThenBy(r => string.Equals(r.LoadId, CoalLoadId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(r => r.DistanceMeters)
+                    .ToList();
+            }
+            else
+            {
+                results.Sort((a, b) => a.DistanceMeters.CompareTo(b.DistanceMeters));
+            }
             return results;
+        }
+
+        internal static bool TryFindCoalAndWaterPair(List<RefuelStopOption> stops, RefuelStopOption selected, out RefuelStopOption coalStop, out RefuelStopOption waterStop)
+        {
+            coalStop = default;
+            waterStop = default;
+            if (stops == null || stops.Count == 0)
+                return false;
+
+            List<RefuelStopOption> coals = stops.Where(s => string.Equals(s.LoadId, CoalLoadId, StringComparison.OrdinalIgnoreCase)).ToList();
+            List<RefuelStopOption> waters = stops.Where(s => string.Equals(s.LoadId, WaterLoadId, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (coals.Count == 0 || waters.Count == 0)
+                return false;
+
+            if (string.Equals(selected.LoadId, CoalLoadId, StringComparison.OrdinalIgnoreCase))
+            {
+                coalStop = selected;
+            }
+            else
+            {
+                // Pick the coal loader closest to the selected water loader (preferring same town)
+                coalStop = coals
+                    .OrderBy(c => string.Equals(c.AreaName, selected.AreaName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(c => Vector3.Distance(c.GamePoint, selected.GamePoint))
+                    .First();
+            }
+
+            // Pick the water loader closest to that coal loader so both happen at the same service rack
+            Vector3 coalPos = coalStop.GamePoint;
+            waterStop = waters
+                .OrderBy(w => Vector3.Distance(w.GamePoint, coalPos))
+                .First();
+            return true;
         }
 
         private static string BuildLoaderLocationHint(CarLoadTargetLoader loader, Location trackLoc, string areaName, List<Vector3> coalPositions, Vector3? groupCenter)
@@ -499,7 +549,7 @@ namespace WaypointQueue.Services
             }
             if (locomotive.CarType.IsLocomotiveSteam)
             {
-                return [WaterLoadId, CoalLoadId];
+                return [CoalLoadId, WaterLoadId];
             }
             if (locomotive.CarType.IsLocomotiveDiesel)
             {
@@ -542,12 +592,12 @@ namespace WaypointQueue.Services
                     if (distanceFromWaypointToLoader < radiusToSearch)
                     {
                         ModLocator.Loader.LogDebug($"Found {targetLoader.load.id} loader within {distanceFromWaypointToLoader}");
-                        if (closestLoader == null)
-                        {
-                            shortestDistance = distanceFromWaypointToLoader;
-                            closestLoader = targetLoader;
-                        }
-                        if (distanceFromWaypointToLoader < shortestDistance)
+                        bool isCoal = string.Equals(targetLoader.load?.id, CoalLoadId, StringComparison.OrdinalIgnoreCase);
+                        bool closestIsCoal = closestLoader != null && string.Equals(closestLoader.load?.id, CoalLoadId, StringComparison.OrdinalIgnoreCase);
+                        bool preferThis = closestLoader == null
+                            || (isCoal && !closestIsCoal && distanceFromWaypointToLoader <= shortestDistance + 1.5f)
+                            || (!(closestIsCoal && !isCoal && shortestDistance <= distanceFromWaypointToLoader + 1.5f) && distanceFromWaypointToLoader < shortestDistance);
+                        if (preferThis)
                         {
                             shortestDistance = distanceFromWaypointToLoader;
                             closestLoader = targetLoader;
