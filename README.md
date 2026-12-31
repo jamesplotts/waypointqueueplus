@@ -56,6 +56,10 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.6 (2026-12-30)
+- **Fixed nearby straight-line coupling on curved/switched & MU consists:**
+  - `CouplingService.FindNearbyCouplingInStraightLine` now starts from `PosedWaypoint.CouplerMark` on the train's leading end (guaranteed outward along the track even when a long or MU consist spans curves and multiple switches, instead of a 3D chord that could point backward into the consist), samples every `2 m` so short cars aren't skipped, never accidentally matches a car inside the consist, and checks forward-facing switch branches ahead if the currently lined track ahead is empty.
+
 ### 0.9.5 (2026-12-30)
 - **Coal before water on steam refueling:**
   - **`+ Refuel`** now lists **Coal before Water** within each town (nearest town first) and adds a one-click **`Add Coal + Water`** button for steam locomotives that queues the coal tower first and its paired nearby water spout second.
