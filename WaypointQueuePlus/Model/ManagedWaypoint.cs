@@ -138,7 +138,23 @@ namespace WaypointQueue
             BySpecificCar,
             AllExceptLocomotives,
             ByOpsPositionStatus,
-            ByLoadStatus
+            ByLoadStatus,
+            AllFrontCars,
+            AllRearCars
+        }
+
+        public enum ReconnectCutEnd
+        {
+            Auto = 0,
+            SameEnd = 1,
+            OppositeEnd = 2
+        }
+
+        public enum ReconnectTrainEnd
+        {
+            Auto = 0,
+            Front = 1,
+            Rear = 2
         }
 
         public enum LoadStatusFilter
@@ -385,6 +401,10 @@ namespace WaypointQueue
         public bool WillUncoupleByLoadStatus { get { return UncouplingMode == UncoupleMode.ByLoadStatus; } }
         [JsonIgnore]
         public bool WillUncoupleAllExceptLocomotives { get { return UncouplingMode == UncoupleMode.AllExceptLocomotives; } }
+        [JsonIgnore]
+        public bool WillUncoupleAllFrontCars { get { return UncouplingMode == UncoupleMode.AllFrontCars; } }
+        [JsonIgnore]
+        public bool WillUncoupleAllRearCars { get { return UncouplingMode == UncoupleMode.AllRearCars; } }
 
         [JsonIgnore]
         public bool WillSeekNearestCoupling { get { return CouplingSearchMode == CoupleSearchMode.Nearest; } }
@@ -404,6 +424,9 @@ namespace WaypointQueue
         public bool CurrentlyCouplingSpecificCar { get; set; }
         public bool CurrentlyCouplingBack { get; set; }
         public string CoupleBackFromWaypointId { get; set; } = string.Empty;
+        public ReconnectCutEnd CoupleBackCutEnd { get; set; } = ReconnectCutEnd.Auto;
+        public ReconnectTrainEnd CoupleBackTrainEnd { get; set; } = ReconnectTrainEnd.Auto;
+        public string DeliveryTrackPositionId { get; set; } = string.Empty;
 
         [JsonIgnore]
         public bool HasAnyCouplingOrders { get { return IsCoupling || WillSeekNearestCoupling || WillSeekSpecificCarCoupling || WillCoupleBack || WillCoupleToWaypointCut; } }
@@ -919,6 +942,9 @@ namespace WaypointQueue
                    CurrentlyCouplingSpecificCar == other.CurrentlyCouplingSpecificCar &&
                    CurrentlyCouplingBack == other.CurrentlyCouplingBack &&
                    (CoupleBackFromWaypointId ?? "") == (other.CoupleBackFromWaypointId ?? "") &&
+                   CoupleBackCutEnd == other.CoupleBackCutEnd &&
+                   CoupleBackTrainEnd == other.CoupleBackTrainEnd &&
+                   (DeliveryTrackPositionId ?? "") == (other.DeliveryTrackPositionId ?? "") &&
                    OnlySeekNearbyOnTrackAhead == other.OnlySeekNearbyOnTrackAhead &&
                    CouplingSearchText == other.CouplingSearchText &&
                    UncouplingSearchText == other.UncouplingSearchText &&
@@ -1053,6 +1079,9 @@ namespace WaypointQueue
                 [ValueKeys.CurrentlyCouplingSpecificCar] = Value.Bool(CurrentlyCouplingSpecificCar),
                 [ValueKeys.CurrentlyCouplingBack] = Value.Bool(CurrentlyCouplingBack),
                 [ValueKeys.CoupleBackFromWaypointId] = Value.String(CoupleBackFromWaypointId ?? ""),
+                [ValueKeys.CoupleBackCutEnd] = Value.Int((int)CoupleBackCutEnd),
+                [ValueKeys.CoupleBackTrainEnd] = Value.Int((int)CoupleBackTrainEnd),
+                [ValueKeys.DeliveryTrackPositionId] = Value.String(DeliveryTrackPositionId ?? ""),
                 [ValueKeys.OnlySeekNearbyOnTrackAhead] = Value.Bool(OnlySeekNearbyOnTrackAhead),
                 [ValueKeys.CouplingSearchText] = Value.String(CouplingSearchText),
                 [ValueKeys.CouplingSearchResultCarId] = Value.String(CouplingSearchResultCarId),
@@ -1330,6 +1359,12 @@ namespace WaypointQueue
                 waypoint.CurrentlyCouplingBack = currCplBackVal.BoolValue;
             if (dict.TryGetValue(ValueKeys.CoupleBackFromWaypointId, out Value cplBackFromVal) && !cplBackFromVal.IsNull)
                 waypoint.CoupleBackFromWaypointId = cplBackFromVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.CoupleBackCutEnd, out Value cplBackCutEndVal) && !cplBackCutEndVal.IsNull)
+                waypoint.CoupleBackCutEnd = (ReconnectCutEnd)cplBackCutEndVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.CoupleBackTrainEnd, out Value cplBackTrainEndVal) && !cplBackTrainEndVal.IsNull)
+                waypoint.CoupleBackTrainEnd = (ReconnectTrainEnd)cplBackTrainEndVal.IntValue;
+            if (dict.TryGetValue(ValueKeys.DeliveryTrackPositionId, out Value delivPosVal) && !delivPosVal.IsNull)
+                waypoint.DeliveryTrackPositionId = delivPosVal.StringValue ?? "";
             if (dict.TryGetValue(ValueKeys.WaitMinCarCount, out Value minCarVal) && !minCarVal.IsNull)
                 waypoint.WaitMinCarCount = Math.Max(1, minCarVal.IntValue);
             if (dict.TryGetValue(ValueKeys.SmartDeadEndEntrance, out Value smartDeadVal) && !smartDeadVal.IsNull)
@@ -1435,6 +1470,9 @@ namespace WaypointQueue
             internal static string CurrentlyCouplingSpecificCar = "currently_coupling_specific_car";
             internal static string CurrentlyCouplingBack = "wqp_currently_coupling_back";
             internal static string CoupleBackFromWaypointId = "wqp_couple_back_from_wp_id";
+            internal static string CoupleBackCutEnd = "wqp_couple_back_cut_end";
+            internal static string CoupleBackTrainEnd = "wqp_couple_back_train_end";
+            internal static string DeliveryTrackPositionId = "wqp_delivery_track_pos_id";
             internal static string OnlySeekNearbyOnTrackAhead = "only_seek_nearby_on_track_ahead";
             internal static string CouplingSearchText = "coupling_search_text";
             internal static string CouplingSearchResultCarId = "coupling_search_result_car_id";

@@ -342,6 +342,10 @@ namespace WaypointQueue
                     cars = FindCutByWaybillStatus(wp);
                 else if (wp.WillUncoupleAllExceptLocomotives)
                     cars = carService.EnumerateCoupled(wp.Locomotive).Where(c => !carService.IsCarLocomotiveType(c)).ToList();
+                else if (wp.WillUncoupleAllFrontCars)
+                    cars = FindCutAllOnSide(wp, front: true);
+                else if (wp.WillUncoupleAllRearCars)
+                    cars = FindCutAllOnSide(wp, front: false);
 
                 if (cars != null && ModLocator.Settings.PreventTenderUncoupling)
                     cars = carService.FilterAnySplitLocoTenderPairs(cars);
@@ -523,6 +527,16 @@ namespace WaypointQueue
             // Include dropped off car
             List<Car> carsToCut = consistFromEnd.GetRange(0, indexOfCarToDropoff + 1);
             return carsToCut;
+        }
+
+        public List<Car> FindCutAllOnSide(ManagedWaypoint wp, bool front)
+        {
+            if (wp?.Locomotive == null) return [];
+            LogicalEnd frontEnd = wp.Locomotive.EndToLogical(Car.End.F);
+            List<Car> frontToRear = carService.EnumerateCoupled(wp.Locomotive, frontEnd);
+            return front
+                ? [.. frontToRear.TakeWhile(c => !carService.IsCarLocomotiveType(c))]
+                : [.. Enumerable.Reverse(frontToRear).TakeWhile(c => !carService.IsCarLocomotiveType(c))];
         }
 
         public void UncoupleAllExceptLocomotives(ManagedWaypoint waypoint)

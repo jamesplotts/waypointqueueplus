@@ -34,7 +34,24 @@ namespace WaypointQueue.Services
         public int CarCount { get; set; }
         public bool ReadyAtEnd { get; set; }
         public bool IsDeadEnd { get; set; }
+        public bool IsOccupied { get; set; }
         public string DisplayLabel { get; set; }
+    }
+
+    internal sealed class DeliveryPlanResult
+    {
+        public OrderWaypoint Order { get; set; }
+        public Location ResolvedTarget { get; set; }
+        public bool IsPosed { get; set; }
+        public bool CoupledToStanding { get; set; }
+        public Car TargetCar { get; set; }
+        public Car.End? TargetCarEnd { get; set; }
+        public int DeliverCount { get; set; }
+        public bool CarsAtEnd { get; set; }
+        public bool CannotFitSpotted { get; set; }
+        public string WarningMessage { get; set; }
+        public float FreeMeters { get; set; }
+        public float NeededMeters { get; set; }
     }
 
     /// <summary>
@@ -297,6 +314,409 @@ namespace WaypointQueue.Services
         }
 
         private const float StandingCarClearanceMeters = 4.0f;
+        private const float FitToleranceMeters = 2.5f;
+
+        internal static List<TrackSpan> ResolveSpansForPositionId(string positionId, out string trackName)
+        {
+            trackName = positionId ?? "";
+            List<TrackSpan> spans = [];
+            if (string.IsNullOrEmpty(positionId) || OpsController.Shared == null)
+                return spans;
+
+            try
+            {
+                OpsCarPosition pos = OpsController.Shared.ResolveOpsCarPosition(positionId);
+                if (!string.IsNullOrEmpty(pos.DisplayName))
+                    trackName = pos.DisplayName;
+                if (pos.Spans != null)
+                {
+                    spans = pos.Spans
+                        .Where(s => s != null && s.IsValid && (s.lower.HasValue || s.upper.HasValue))
+                        .ToList();
+                }
+            }
+            catch { }
+
+            if (spans.Count == 0)
+            {
+                IndustryComponent comp = OpsController.Shared.AllIndustryComponents
+                    .FirstOrDefault(c => c != null && c.Identifier == positionId);
+                if (comp != null)
+                {
+                    if (!string.IsNullOrEmpty(comp.DisplayName))
+                        trackName = comp.DisplayName;
+                    if (comp.TrackSpans != null)
+                    {
+                        spans = comp.TrackSpans
+                            .Where(s => s != null && s.IsValid && (s.lower.HasValue || s.upper.HasValue))
+                            .ToList();
+                    }
+                }
+            }
+
+            return spans;
+        }
+
+        private static float MeasureFreeSpanMeters(IGraphView view, TrackSpan span, Location outwardMark, HashSet<Car> ownCars, Car standingCar)
+        {
+            if (view == null || span == null || !outwardMark.IsValid)
+                return 0f;
+
+            const float step = 1.0f;
+            float maxDist = Math.Max(span.Length, 10f) + 2f;
+            float free = 0f;
+            Location cursor = outwardMark;
+
+            for (float d = step; d <= maxDist; d += step)
+            {
+                Location next;
+                try
+                {
+                    next = view.LocationByMoving(outwardMark, d, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
+                }
+                catch
+                {
+                    break;
+                }
+
+                if (!next.IsValid)
+                    break;
+                if (d > step && Graph.Shared != null && Graph.Shared.GetDistanceBetweenClose(cursor, next) < 0.05f)
+                    break;
+                cursor = next;
+
+                bool inSpan;
+                try { inSpan = span.Contains(next); }
+                catch { inSpan = false; }
+                if (!inSpan)
+                    break;
+
+                Car hit = TrainController.Shared?.CheckForCarAtPoint(Graph.Shared.GetPosition(next));
+                if (hit != null && hit != standingCar && !ownCars.Contains(hit))
+                    break;
+
+                free = d;
+            }
+
+            return free;
+        }
+
+        /// <summary>
+        /// Plans a delivery to a destination track. If the track is empty, spots cars at the far end.
+        /// If standing cars already occupy the track, plans coupling onto the open standing car (so a
+        /// post-coupling dropoff spots our delivered cars cleanly behind them) — or reports
+        /// CannotFitSpotted if there isn't enough free room on the track to spot our cars.
+        /// </summary>
+        internal static DeliveryPlanResult PlanSmartDelivery(
+            BaseLocomotive locomotive,
+            string positionId,
+            string trackName,
+            IReadOnlyList<TrackSpan> spans = null,
+            Location? fallbackLocation = null)
+        {
+            var result = new DeliveryPlanResult();
+            if (locomotive == null || Graph.Shared == null || string.IsNullOrEmpty(positionId))
+                return result;
+
+            List<TrackSpan> validSpans = spans != null
+                ? spans.Where(s => s != null && s.IsValid && (s.lower.HasValue || s.upper.HasValue)).ToList()
+                : [];
+            if (validSpans.Count == 0)
+            {
+                validSpans = ResolveSpansForPositionId(positionId, out string resolvedName);
+                if (string.IsNullOrEmpty(trackName))
+                    trackName = resolvedName;
+            }
+            if (string.IsNullOrEmpty(trackName))
+                trackName = positionId;
+            if (validSpans.Count == 0)
+            {
+                if (fallbackLocation.HasValue && fallbackLocation.Value.IsValid)
+                {
+                    result.ResolvedTarget = fallbackLocation.Value.Clamped();
+                    result.Order = new OrderWaypoint(Graph.LocationToString(result.ResolvedTarget), null);
+                }
+                return result;
+            }
+
+            List<Car> consist = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+            HashSet<Car> ownCars = [.. consist];
+            bool MatchesDest(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
+                && c.Waybill.HasValue
+                && !c.Waybill.Value.Completed
+                && c.Waybill.Value.Destination.Identifier == positionId;
+
+            List<Car> deliverCars = [.. consist.Where(MatchesDest)];
+            bool atA = deliverCars.Count > 0 && deliverCars.Count < consist.Count
+                && consist.TakeWhile(MatchesDest).Count() == deliverCars.Count;
+            bool atB = !atA && deliverCars.Count > 0 && deliverCars.Count < consist.Count
+                && Enumerable.Reverse(consist).TakeWhile(MatchesDest).Count() == deliverCars.Count;
+            float deliverLength = deliverCars.Count > 0 ? AutoEngineerPlanner.CalculateTotalLength(deliverCars) : 0f;
+
+            result.DeliverCount = deliverCars.Count;
+            result.CarsAtEnd = atA || atB;
+            result.NeededMeters = deliverLength;
+
+            // Partition spans into empty vs occupied by standing cars (excluding our own consist)
+            List<TrackSpan> emptySpans = [];
+            List<(TrackSpan Span, List<Car> Standing)> occupiedSpans = [];
+            foreach (TrackSpan span in validSpans)
+            {
+                List<Car> onSpan = [];
+                try { TrainController.Shared?.GetCarsOnSpan(span, onSpan); }
+                catch { }
+                onSpan.RemoveAll(c => c == null || c.IsInBardo || ownCars.Contains(c));
+                if (onSpan.Count == 0)
+                    emptySpans.Add(span);
+                else
+                    occupiedSpans.Add((span, onSpan));
+            }
+
+            // If there is an empty span available, prefer delivering to the empty span normally.
+            if (emptySpans.Count > 0)
+            {
+                result.Order = PlanDeliveryOrderOnSpans(locomotive, positionId, emptySpans, fallbackLocation, out Location resolved, out bool isPosed);
+                result.ResolvedTarget = resolved;
+                result.IsPosed = isPosed;
+                return result;
+            }
+
+            // All spans have standing cars. If we have cars to deliver, plan coupling onto the standing cut
+            // and verify there is enough remaining span length to get our delivered cars spotted.
+            if (occupiedSpans.Count > 0 && deliverCars.Count > 0)
+            {
+                var view = Graph.Shared.Current;
+                bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+                float totalLength = AutoEngineerPlanner.CalculateTotalLength(consist);
+                WaypointEnd[] arrivingEnds = atA
+                    ? [WaypointEnd.A]
+                    : (atB ? [WaypointEnd.B] : [WaypointEnd.A, WaypointEnd.B]);
+
+                OrderWaypoint? bestFitOrder = null;
+                Car bestFitCar = null;
+                Car.End? bestFitEnd = null;
+                Location bestFitMark = Location.Invalid;
+                float bestFitCost = float.MaxValue;
+                float bestFitFree = 0f;
+
+                OrderWaypoint? bestAnyOrder = null;
+                Location bestAnyMark = Location.Invalid;
+                float bestAnyCost = float.MaxValue;
+
+                float maxFreeMeters = 0f;
+                int totalStandingCount = 0;
+
+                foreach (var (span, onSpan) in occupiedSpans)
+                {
+                    totalStandingCount += onSpan.Count;
+
+                    // Expand to full standing cuts so we inspect the true uncoupled outer ends
+                    HashSet<Car> seenStanding = [];
+                    List<(Car Car, Car.End End)> outerEnds = [];
+                    foreach (Car sc in onSpan)
+                    {
+                        if (!seenStanding.Add(sc)) continue;
+                        List<Car> cut = [.. sc.EnumerateCoupled(Car.LogicalEnd.A)];
+                        foreach (Car c in cut) seenStanding.Add(c);
+                        if (cut.Count == 0) continue;
+
+                        List<Car> endsToCheck = cut.Count > 1 ? [cut[0], cut[cut.Count - 1]] : [cut[0]];
+                        foreach (Car cand in endsToCheck.Distinct())
+                        {
+                            foreach (Car.End end in new[] { Car.End.F, Car.End.R })
+                            {
+                                if (!cand[cand.EndToLogical(end)].IsCoupled)
+                                    outerEnds.Add((cand, end));
+                            }
+                        }
+                    }
+
+                    foreach (var (candCar, candEnd) in outerEnds)
+                    {
+                        Location mark;
+                        try { mark = PosedWaypoint.CouplerMark(view, candCar, candEnd); }
+                        catch { continue; }
+
+                        float freeMeters = MeasureFreeSpanMeters(view, span, mark, ownCars, candCar);
+                        if (freeMeters > maxFreeMeters)
+                            maxFreeMeters = freeMeters;
+
+                        bool fits = freeMeters + FitToleranceMeters >= deliverLength;
+                        BodyToward bodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark));
+
+                        foreach (WaypointEnd arriving in arrivingEnds)
+                        {
+                            OrderWaypoint? planned = null;
+                            float cost = float.MaxValue;
+
+                            try
+                            {
+                                PlacementPlan plan = PosedWaypoint.Plan(locomotive, view, mark, candCar.id, arriving, bodyToward, null, candEnd);
+                                if (plan.IsPlanned && plan.Waypoint.HasValue)
+                                {
+                                    planned = plan.Waypoint.Value;
+                                    cost = plan.RouteDistance;
+                                }
+                            }
+                            catch { }
+
+                            if (!planned.HasValue)
+                            {
+                                try
+                                {
+                                    OrderWaypoint revCand = PosedWaypoint.CoupleOrder(locomotive, view, candCar, candEnd, arriving);
+                                    if (AutoEngineerPlanner.TryPlanRoute(locomotive, consist, totalLength, !forward, revCand, view, out _, out _, out _, out float revDist, out _))
+                                    {
+                                        planned = revCand;
+                                        cost = revDist + 100f;
+                                    }
+                                }
+                                catch { }
+                            }
+
+                            if (!planned.HasValue)
+                                continue;
+
+                            if (cost < bestAnyCost)
+                            {
+                                bestAnyCost = cost;
+                                bestAnyOrder = planned;
+                                bestAnyMark = mark;
+                            }
+
+                            if (fits && cost < bestFitCost)
+                            {
+                                bestFitCost = cost;
+                                bestFitOrder = planned;
+                                bestFitCar = candCar;
+                                bestFitEnd = candEnd;
+                                bestFitMark = mark;
+                                bestFitFree = freeMeters;
+                            }
+                        }
+                    }
+                }
+
+                if (bestFitOrder.HasValue && bestFitCar != null)
+                {
+                    result.Order = bestFitOrder.Value;
+                    result.ResolvedTarget = bestFitMark;
+                    result.IsPosed = true;
+                    result.CoupledToStanding = true;
+                    result.TargetCar = bestFitCar;
+                    result.TargetCarEnd = bestFitEnd;
+                    result.FreeMeters = bestFitFree;
+                    return result;
+                }
+
+                // Standing cars prevent spotting our delivery cars cleanly — report warning + fallback location
+                result.CannotFitSpotted = true;
+                result.FreeMeters = maxFreeMeters;
+                int freeFt = Mathf.RoundToInt(maxFreeMeters * 3.28084f);
+                int needFt = Mathf.RoundToInt(deliverLength * 3.28084f);
+                string carsWord = deliverCars.Count == 1 ? "1 car" : $"{deliverCars.Count} cars";
+                string standingWord = totalStandingCount == 1 ? "1 car" : $"{totalStandingCount} cars";
+                if (maxFreeMeters + FitToleranceMeters < deliverLength)
+                {
+                    result.WarningMessage = $"{trackName} doesn't have enough open room to spot {carsWord} (~{freeFt} ft open, need ~{needFt} ft; {standingWord} already on track). Clear the track or adjust the waypoint, then retry.";
+                }
+                else
+                {
+                    result.WarningMessage = $"{trackName} has {standingWord} already on the track and {locomotive.Ident} couldn't route its delivery cut to couple from the open end (try running around first or clearing the track).";
+                }
+
+                if (bestAnyOrder.HasValue && bestAnyMark.IsValid)
+                {
+                    result.Order = bestAnyOrder.Value;
+                    result.ResolvedTarget = bestAnyMark;
+                    result.IsPosed = true;
+                }
+                else
+                {
+                    result.Order = PlanDeliveryOrderOnSpans(locomotive, positionId, validSpans, fallbackLocation, out Location fbLoc, out bool fbPosed);
+                    result.ResolvedTarget = fbLoc;
+                    result.IsPosed = fbPosed;
+                }
+                return result;
+            }
+
+            result.Order = PlanDeliveryOrderOnSpans(locomotive, positionId, validSpans, fallbackLocation, out Location defaultTarget, out bool defaultPosed);
+            result.ResolvedTarget = defaultTarget;
+            result.IsPosed = defaultPosed;
+            return result;
+        }
+
+        private static OrderWaypoint PlanDeliveryOrderOnSpans(
+            BaseLocomotive locomotive,
+            string positionId,
+            IReadOnlyList<TrackSpan> spans,
+            Location? fallbackLocation,
+            out Location resolvedTarget,
+            out bool isPosed)
+        {
+            isPosed = false;
+            resolvedTarget = PickFarEndTarget(locomotive, spans, out Location? otherEnd);
+            if (!resolvedTarget.IsValid && fallbackLocation.HasValue)
+            {
+                resolvedTarget = fallbackLocation.Value.Clamped();
+            }
+
+            if (locomotive != null && Graph.Shared != null && resolvedTarget.IsValid)
+            {
+                try
+                {
+                    List<Car> consist = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+                    bool MatchesDest(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
+                        && c.Waybill.HasValue
+                        && !c.Waybill.Value.Completed
+                        && c.Waybill.Value.Destination.Identifier == positionId;
+
+                    int total = consist.Count(MatchesDest);
+                    if (total > 0 && total < consist.Count)
+                    {
+                        bool atA = consist.TakeWhile(MatchesDest).Count() == total;
+                        bool atB = !atA && Enumerable.Reverse(consist).TakeWhile(MatchesDest).Count() == total;
+
+                        if (atA || atB)
+                        {
+                            TrackSegment.End bodySide = ComputeBodySide(resolvedTarget, otherEnd);
+                            WaypointEnd carsEnd = atA ? WaypointEnd.A : WaypointEnd.B;
+                            BodyToward bodyToward = WaypointPose.ToBodyToward(bodySide);
+                            var view = Graph.Shared.Current;
+
+                            PlacementPlan plan = PosedWaypoint.Plan(
+                                locomotive,
+                                view,
+                                resolvedTarget,
+                                null,
+                                carsEnd,
+                                bodyToward);
+
+                            if (plan.IsPlanned && plan.Waypoint.HasValue)
+                            {
+                                isPosed = true;
+                                return plan.Waypoint.Value;
+                            }
+
+                            bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+                            float length = AutoEngineerPlanner.CalculateTotalLength(consist);
+                            OrderWaypoint posedCandidate = PosedWaypoint.Order(locomotive, view, resolvedTarget, carsEnd, bodyToward, null, null, null);
+                            if (AutoEngineerPlanner.TryPlanRoute(locomotive, consist, length, !forward, posedCandidate, view, out _, out _, out _, out _, out _))
+                            {
+                                isPosed = true;
+                                return posedCandidate;
+                            }
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    ModLocator.Loader?.LogDebug($"PlanDeliveryOrderOnSpans posed fallback: {e.Message}");
+                }
+            }
+
+            return new OrderWaypoint(Graph.LocationToString(resolvedTarget.Clamped()), null);
+        }
 
         /// <summary>
         /// When one end of a TrackSpan is open (entry switch) and the opposite end is blocked by
@@ -433,71 +853,7 @@ namespace WaypointQueue.Services
         /// </summary>
         internal static OrderWaypoint PlanDeliveryOrder(BaseLocomotive locomotive, WaybillDeliveryOption option, out Location resolvedTarget, out bool isPosed)
         {
-            isPosed = false;
-            resolvedTarget = PickFarEndTarget(locomotive, option.Spans, out Location? otherEnd);
-            if (!resolvedTarget.IsValid)
-            {
-                resolvedTarget = option.TargetLocation.Clamped();
-            }
-
-            if (locomotive != null && Graph.Shared != null && resolvedTarget.IsValid)
-            {
-                try
-                {
-                    List<Car> consist = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
-                    bool MatchesDest(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
-                        && c.Waybill.HasValue
-                        && !c.Waybill.Value.Completed
-                        && c.Waybill.Value.Destination.Identifier == option.PositionId;
-
-                    int total = consist.Count(MatchesDest);
-                    if (total > 0 && total < consist.Count)
-                    {
-                        bool atA = consist.TakeWhile(MatchesDest).Count() == total;
-                        bool atB = !atA && Enumerable.Reverse(consist).TakeWhile(MatchesDest).Count() == total;
-
-                        if (atA || atB)
-                        {
-                            TrackSegment.End bodySide = ComputeBodySide(resolvedTarget, otherEnd);
-                            WaypointEnd carsEnd = atA ? WaypointEnd.A : WaypointEnd.B;
-                            BodyToward bodyToward = WaypointPose.ToBodyToward(bodySide);
-                            var view = Graph.Shared.Current;
-
-                            PlacementPlan plan = PosedWaypoint.Plan(
-                                locomotive,
-                                view,
-                                resolvedTarget,
-                                null,
-                                carsEnd,
-                                bodyToward);
-
-                            if (plan.IsPlanned && plan.Waypoint.HasValue)
-                            {
-                                isPosed = true;
-                                return plan.Waypoint.Value;
-                            }
-
-                            // PosedWaypoint.Plan only checks Orders.Forward; also try !Orders.Forward
-                            // so deliveries can reverse into an occupied siding/interchange with the
-                            // cars leading and the locomotive staying on the open switch end.
-                            bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
-                            float length = AutoEngineerPlanner.CalculateTotalLength(consist);
-                            OrderWaypoint posedCandidate = PosedWaypoint.Order(locomotive, view, resolvedTarget, carsEnd, bodyToward, null, null, null);
-                            if (AutoEngineerPlanner.TryPlanRoute(locomotive, consist, length, !forward, posedCandidate, view, out _, out _, out _, out _, out _))
-                            {
-                                isPosed = true;
-                                return posedCandidate;
-                            }
-                        }
-                    }
-                }
-                catch (Exception e)
-                {
-                    ModLocator.Loader?.LogDebug($"PlanDeliveryOrder posed fallback: {e.Message}");
-                }
-            }
-
-            return new OrderWaypoint(Graph.LocationToString(resolvedTarget.Clamped()), null);
+            return PlanDeliveryOrderOnSpans(locomotive, option.PositionId, option.Spans, option.TargetLocation, out resolvedTarget, out isPosed);
         }
 
         internal static bool HasActiveWaybills(BaseLocomotive locomotive)
@@ -579,12 +935,22 @@ namespace WaypointQueue.Services
                     (s.lower.HasValue && SmartSwitchingService.IsDeadEndTrack(s.lower.Value.segment))
                     || (s.upper.HasValue && SmartSwitchingService.IsDeadEndTrack(s.upper.Value.segment)));
 
+                HashSet<Car> ownSet = [.. consist];
+                bool isOccupied = spans.All(s =>
+                {
+                    List<Car> onSpan = [];
+                    try { TrainController.Shared?.GetCarsOnSpan(s, onSpan); }
+                    catch { }
+                    return onSpan.Any(c => c != null && !c.IsInBardo && !ownSet.Contains(c));
+                });
+
                 string baseName = string.IsNullOrEmpty(area) || trackName.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
                     ? trackName
                     : $"{area} — {trackName}";
                 string endTag = readyAtEnd ? "" : " [mid-train]";
                 string deadTag = isDeadEnd ? " [dead-end]" : "";
-                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){endTag}{deadTag}";
+                string occTag = isOccupied ? " [occupied]" : "";
+                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){endTag}{deadTag}{occTag}";
 
                 options.Add(new WaybillDeliveryOption
                 {
@@ -598,6 +964,7 @@ namespace WaypointQueue.Services
                     CarCount = count,
                     ReadyAtEnd = readyAtEnd,
                     IsDeadEnd = isDeadEnd,
+                    IsOccupied = isOccupied,
                     DisplayLabel = display
                 });
             }

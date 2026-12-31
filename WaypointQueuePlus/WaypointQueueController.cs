@@ -780,8 +780,8 @@ namespace WaypointQueue
             if (loco == null || option == null)
                 return;
 
-            OrderWaypoint orderWpt = WaybillDeliveryService.PlanDeliveryOrder(loco, option, out Location resolvedTarget, out bool isPosed);
-            if (!resolvedTarget.IsValid)
+            DeliveryPlanResult plan = WaybillDeliveryService.PlanSmartDelivery(loco, option.PositionId, option.TrackName, option.Spans, option.TargetLocation);
+            if (!plan.ResolvedTarget.IsValid)
                 return;
 
             var ordersHelper = _autoEngineerService.GetOrdersHelper(loco);
@@ -798,21 +798,46 @@ namespace WaypointQueue
                 state.IsPaused = false;
             bool startPaused = wasEmpty && ShouldStartPausedForPlanning();
 
-            ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
+            ManagedWaypoint waypoint = new ManagedWaypoint(loco, plan.Order)
             {
                 StopAtWaypoint = true,
-                SmartDeadEndEntrance = option.IsDeadEnd && !isPosed,
+                DeliveryTrackPositionId = option.PositionId ?? "",
+                DestinationSearchText = option.TrackName ?? "",
+                SmartDeadEndEntrance = option.IsDeadEnd && !plan.IsPosed && !plan.CoupledToStanding,
                 Name = uncoupleCars
                     ? $"Deliver {option.CarCount} to {option.TrackName}"
                     : option.TrackName
             };
 
-            if (uncoupleCars)
+            if (plan.CoupledToStanding && plan.TargetCar != null)
+            {
+                waypoint.CoupleToCarId = plan.TargetCar.id;
+                waypoint.CoupleToCar = plan.TargetCar;
+                waypoint.CoupleToCarEnd = plan.TargetCarEnd;
+                waypoint.ConnectAirOnCouple = false;
+                waypoint.ReleaseHandbrakesOnCouple = false;
+
+                if (uncoupleCars)
+                {
+                    waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
+                    if (plan.CarsAtEnd && plan.DeliverCount > 0)
+                    {
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
+                        waypoint.NumberOfCarsToCut = plan.DeliverCount;
+                    }
+                    else
+                    {
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                        waypoint.UncoupleDestinationId = option.PositionId;
+                        waypoint.CountUncoupledFromNearestToWaypoint = true;
+                    }
+                }
+            }
+            else if (uncoupleCars)
             {
                 waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
                 waypoint.UncoupleDestinationId = option.PositionId;
-                waypoint.DestinationSearchText = option.TrackName;
-                waypoint.CountUncoupledFromNearestToWaypoint = isPosed || option.IsDeadEnd;
+                waypoint.CountUncoupledFromNearestToWaypoint = plan.IsPosed || option.IsDeadEnd;
             }
 
             state.Waypoints.Add(waypoint);
@@ -824,7 +849,15 @@ namespace WaypointQueue
 
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
             ConsistForecastService.InvalidateCache();
-            ModLocator.Loader.Log($"WQP: added waybill delivery ({option.TrackName}, {option.CarCount} cars, uncouple={uncoupleCars}, posed={isPosed}, deadEnd={option.IsDeadEnd}) for {loco.Ident}");
+            if (plan.CannotFitSpotted && !string.IsNullOrEmpty(plan.WarningMessage))
+            {
+                global::UI.Common.Toast.Present($"Warning: {plan.WarningMessage}");
+            }
+            else if (plan.CoupledToStanding && plan.TargetCar != null)
+            {
+                global::UI.Common.Toast.Present($"{option.TrackName} has standing cars — will couple to {plan.TargetCar.Ident} and drop off.");
+            }
+            ModLocator.Loader.Log($"WQP: added waybill delivery ({option.TrackName}, {option.CarCount} cars, uncouple={uncoupleCars}, posed={plan.IsPosed}, coupledStanding={plan.CoupledToStanding}, cannotFit={plan.CannotFitSpotted}) for {loco.Ident}");
             RestartCoroutine();
         }
 
@@ -869,7 +902,11 @@ namespace WaypointQueue
             RestartCoroutine();
         }
 
-        internal void AddReconnectWaypoint(BaseLocomotive loco, string sourceWaypointId)
+        internal void AddReconnectWaypoint(
+            BaseLocomotive loco,
+            string sourceWaypointId,
+            ManagedWaypoint.ReconnectCutEnd cutEnd = ManagedWaypoint.ReconnectCutEnd.Auto,
+            ManagedWaypoint.ReconnectTrainEnd trainEnd = ManagedWaypoint.ReconnectTrainEnd.Auto)
         {
             if (loco == null) return;
 
@@ -909,7 +946,9 @@ namespace WaypointQueue
                 CouplingSearchMode = string.IsNullOrEmpty(sourceWaypointId)
                     ? ManagedWaypoint.CoupleSearchMode.CoupleBack
                     : ManagedWaypoint.CoupleSearchMode.CoupleToWaypointCut,
-                CoupleBackFromWaypointId = sourceWaypointId ?? ""
+                CoupleBackFromWaypointId = sourceWaypointId ?? "",
+                CoupleBackCutEnd = cutEnd,
+                CoupleBackTrainEnd = trainEnd
             };
 
             state.Waypoints.Add(waypoint);
@@ -921,7 +960,7 @@ namespace WaypointQueue
 
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
             ConsistForecastService.InvalidateCache();
-            ModLocator.Loader.Log($"WQP: added reconnect waypoint (source={sourceWaypointId ?? "last cut"}) for {loco.Ident}");
+            ModLocator.Loader.Log($"WQP: added reconnect waypoint (source={sourceWaypointId ?? "last cut"}, cutEnd={cutEnd}, trainEnd={trainEnd}) for {loco.Ident}");
             RestartCoroutine();
         }
 
@@ -1806,7 +1845,18 @@ namespace WaypointQueue
             if (waypoint == null) return;
             waypoint.Errors.Clear();
             waypoint.StatusLabel = "Retrying";
-            UpdateWaypoint(waypoint);
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            if (state != null)
+            {
+                int idx = state.Waypoints.FindIndex(w => w.Id == waypoint.Id);
+                if (idx >= 0) state.Waypoints[idx] = waypoint;
+                if (state.IsPaused) state.IsPaused = false;
+                ModStateManager.Shared.SaveLocoWaypointState(waypoint.LocomotiveId, state);
+            }
+            else
+            {
+                UpdateWaypoint(waypoint);
+            }
             RestartCoroutine();
         }
 
@@ -2192,25 +2242,125 @@ namespace WaypointQueue
 
             OrderWaypoint orderWaypoint;
             bool usedSpecializedPlan = false;
-            if ((waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyCouplingBack && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
+            if (!string.IsNullOrEmpty(waypoint.DeliveryTrackPositionId)
+                && waypoint.CouplingSearchMode == ManagedWaypoint.CoupleSearchMode.None
+                && !waypoint.CurrentlyCouplingBack
+                && !waypoint.IsTurntableOrder
+                && state.Locomotive != null)
+            {
+                DeliveryPlanResult delivPlan = WaybillDeliveryService.PlanSmartDelivery(
+                    state.Locomotive,
+                    waypoint.DeliveryTrackPositionId,
+                    waypoint.DestinationSearchText);
+
+                if (delivPlan.CannotFitSpotted)
+                {
+                    string warn = string.IsNullOrEmpty(delivPlan.WarningMessage)
+                        ? $"Destination track doesn't have enough room to spot cars for {state.Locomotive.Ident}."
+                        : delivPlan.WarningMessage;
+                    waypoint.Errors.Clear();
+                    waypoint.Errors.Add(new WaypointError(errorType: "Delivery", message: warn));
+                    waypoint.StatusLabel = "Paused (track full)";
+                    state.IsPaused = true;
+                    state.UnresolvedWaypoint = null;
+                    if (ordersHelper.Orders.Waypoint.HasValue)
+                    {
+                        ordersHelper.ClearWaypoint();
+                    }
+                    ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                    global::UI.Common.Toast.Present($"{state.Locomotive.Ident}: {warn}");
+                    ErrorModalController.Shared?.ShowProcessingErrorModal(warn, "Delivery", waypoint);
+                    ModLocator.Loader.Log($"WQP Delivery paused (track full): {state.Locomotive.Ident} — {warn}");
+                    return;
+                }
+
+                bool wantsUncouple = waypoint.HasAnyUncouplingOrders || waypoint.HasAnyPostCouplingCutOrders;
+                if (delivPlan.CoupledToStanding && delivPlan.TargetCar != null)
+                {
+                    waypoint.CoupleToCarId = delivPlan.TargetCar.id;
+                    waypoint.CoupleToCar = delivPlan.TargetCar;
+                    waypoint.CoupleToCarEnd = delivPlan.TargetCarEnd;
+                    waypoint.ArrivingEnd = delivPlan.Order.ArrivingEnd;
+                    waypoint.BodyToward = delivPlan.Order.BodyToward;
+                    waypoint.ConnectAirOnCouple = false;
+                    waypoint.ReleaseHandbrakesOnCouple = false;
+                    waypoint.SmartDeadEndEntrance = false;
+                    if (wantsUncouple)
+                    {
+                        waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
+                        if (delivPlan.CarsAtEnd && delivPlan.DeliverCount > 0)
+                        {
+                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
+                            waypoint.NumberOfCarsToCut = delivPlan.DeliverCount;
+                        }
+                        else
+                        {
+                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                            waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
+                            waypoint.CountUncoupledFromNearestToWaypoint = true;
+                        }
+                    }
+                    waypoint.StatusLabel = $"Delivering against {delivPlan.TargetCar.Ident}";
+                    orderWaypoint = delivPlan.Order;
+                    usedSpecializedPlan = true;
+                    ModLocator.Loader.Log($"WQP Smart Delivery: {state.Locomotive.Ident} coupling to standing {delivPlan.TargetCar.Ident} for delivery ({delivPlan.DeliverCount} cars)");
+                }
+                else if (delivPlan.ResolvedTarget.IsValid)
+                {
+                    // Track is clear now — if this delivery was previously planned against standing cars that have since moved, reset to clean far-end delivery
+                    if (waypoint.IsCoupling)
+                    {
+                        waypoint.CoupleToCarId = null;
+                        waypoint.CoupleToCar = null;
+                        waypoint.CoupleToCarEnd = null;
+                        waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.None;
+                        if (wantsUncouple)
+                        {
+                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                            waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
+                            waypoint.CountUncoupledFromNearestToWaypoint = delivPlan.IsPosed;
+                        }
+                    }
+                    waypoint.ArrivingEnd = delivPlan.Order.ArrivingEnd;
+                    waypoint.BodyToward = delivPlan.Order.BodyToward;
+                    orderWaypoint = delivPlan.Order;
+                    usedSpecializedPlan = true;
+                }
+                else
+                {
+                    orderWaypoint = default;
+                }
+            }
+            else if ((waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyCouplingBack && !waypoint.IsCoupling && !waypoint.IsTurntableOrder)
             {
                 string targetCarId = waypoint.WillCoupleToWaypointCut && !string.IsNullOrEmpty(waypoint.CoupleBackFromWaypointId)
                     ? (state.CutCarIdByWaypointId.TryGetValue(waypoint.CoupleBackFromWaypointId, out string byWp) ? byWp : null)
                     : state.LastLeftCarId;
+                Car.End? recordedCutEnd = waypoint.WillCoupleToWaypointCut && !string.IsNullOrEmpty(waypoint.CoupleBackFromWaypointId)
+                    ? (state.CutCarEndByWaypointId.TryGetValue(waypoint.CoupleBackFromWaypointId, out Car.End byEnd) ? (Car.End?)byEnd : null)
+                    : state.LastLeftCarEnd;
 
                 if (!string.IsNullOrEmpty(targetCarId)
                     && TrainController.Shared.TryGetCarForId(targetCarId, out Car cutCar)
                     && cutCar != null
                     && !cutCar.IsInBardo
                     && !state.Locomotive.EnumerateCoupled().Contains(cutCar)
-                    && SmartSwitchingService.TryPlanCoupleToCut(state.Locomotive, cutCar, out OrderWaypoint directCoupleOrder, out Car chosenCar, out _))
+                    && SmartSwitchingService.TryPlanCoupleToCut(
+                        state.Locomotive,
+                        cutCar,
+                        out OrderWaypoint directCoupleOrder,
+                        out Car chosenCar,
+                        out _,
+                        waypoint.CoupleBackCutEnd,
+                        waypoint.CoupleBackTrainEnd,
+                        recordedCutEnd))
                 {
                     waypoint.CoupleToCarId = chosenCar.id;
                     waypoint.CurrentlyCouplingBack = true;
                     waypoint.StatusLabel = $"Coupling back to {chosenCar.Ident}";
                     orderWaypoint = directCoupleOrder;
                     usedSpecializedPlan = true;
-                    ModLocator.Loader.Log($"WQP Direct Reconnect: {state.Locomotive?.Ident} routing directly to cut car {chosenCar.Ident}");
+                    ModLocator.Loader.Log($"WQP Direct Reconnect: {state.Locomotive?.Ident} routing directly to cut car {chosenCar.Ident} (cutEnd={waypoint.CoupleBackCutEnd}, trainEnd={waypoint.CoupleBackTrainEnd})");
                 }
                 else
                 {

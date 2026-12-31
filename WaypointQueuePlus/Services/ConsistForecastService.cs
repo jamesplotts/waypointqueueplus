@@ -400,7 +400,7 @@ namespace WaypointQueue.Services
                     return;
                 }
 
-                if (!TryTake(targetId, coupleEnd, out List<ForecastCar> outward, out List<CarSpot> outwardSpots, out bool? cutFront))
+                if (!TryTake(targetId, coupleEnd, isBackRef ? wp.CoupleBackCutEnd : ManagedWaypoint.ReconnectCutEnd.Auto, out List<ForecastCar> outward, out List<CarSpot> outwardSpots, out bool? cutFront))
                 {
                     result.Problem = true;
                     result.Note = isBackRef ? "The cut cars are no longer available" : $"Can't find {CarName(targetId)}";
@@ -409,6 +409,10 @@ namespace WaypointQueue.Services
                 }
 
                 bool? explicitFront = ArrivingFront(wp);
+                if (isBackRef && wp.CoupleBackTrainEnd != ManagedWaypoint.ReconnectTrainEnd.Auto)
+                {
+                    explicitFront = wp.CoupleBackTrainEnd == ManagedWaypoint.ReconnectTrainEnd.Front;
+                }
                 if (!explicitFront.HasValue) result.Guess = true;
                 bool attachAtFront = explicitFront ?? cutFront ?? NearerFront(outward[0]);
 
@@ -512,7 +516,7 @@ namespace WaypointQueue.Services
                     if (wp.NumberOfCarsToCut <= 0) return;
                     dropOwn = ownSide.Take(wp.NumberOfCarsToCut).ToList();
                 }
-                else if (wp.WillUncoupleAllExceptLocomotives)
+                else if (wp.WillUncoupleAllExceptLocomotives || wp.WillUncoupleAllFrontCars || wp.WillUncoupleAllRearCars)
                 {
                     dropOwn = ownSide.TakeWhile(c => c.IsCar).ToList();
                 }
@@ -578,6 +582,19 @@ namespace WaypointQueue.Services
                         selected = Train.Where(c => c.IsCar).ToList();
                         break;
 
+                    case ManagedWaypoint.UncoupleMode.AllFrontCars:
+                        selected = Train.TakeWhile(c => c.IsCar).ToList();
+                        cutFromFront = true;
+                        result.Guess = false;
+                        break;
+
+                    case ManagedWaypoint.UncoupleMode.AllRearCars:
+                        selected = Enumerable.Reverse(Train).TakeWhile(c => c.IsCar).ToList();
+                        selected.Reverse(); // inner cut car first so StandingGroup[0] is the cut car
+                        cutFromFront = false;
+                        result.Guess = false;
+                        break;
+
                     case ManagedWaypoint.UncoupleMode.BySpecificCar:
                         if (wp.UncouplingSearchResultCar == null)
                         {
@@ -606,7 +623,10 @@ namespace WaypointQueue.Services
                 }
 
                 List<ForecastCar> leaving;
-                if (wp.TakeUncoupledCarsAsActiveCut && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllExceptLocomotives)
+                if (wp.TakeUncoupledCarsAsActiveCut
+                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllExceptLocomotives
+                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllFrontCars
+                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllRearCars)
                 {
                     HashSet<string> activeIds = [.. selected.Select(c => c.Id)];
                     leaving = Train.Where(c => !activeIds.Contains(c.Id)).ToList();
@@ -1110,7 +1130,7 @@ namespace WaypointQueue.Services
                 }
             }
 
-            private bool TryTake(string targetId, Car.End? coupleEnd, out List<ForecastCar> outward, out List<CarSpot> spots, out bool? cutFront)
+            private bool TryTake(string targetId, Car.End? coupleEnd, ManagedWaypoint.ReconnectCutEnd cutEndPref, out List<ForecastCar> outward, out List<CarSpot> spots, out bool? cutFront)
             {
                 outward = null;
                 spots = null;
@@ -1120,7 +1140,8 @@ namespace WaypointQueue.Services
                 {
                     int idx = group.Cars.FindIndex(c => c.Id == targetId);
                     List<ForecastCar> cars = group.Cars;
-                    bool fromOuter = idx > 0 && idx == cars.Count - 1;
+                    bool fromOuter = cutEndPref == ManagedWaypoint.ReconnectCutEnd.OppositeEnd
+                        || (cutEndPref == ManagedWaypoint.ReconnectCutEnd.Auto && idx > 0 && idx == cars.Count - 1);
                     outward = fromOuter ? Enumerable.Reverse(cars).ToList() : cars.Skip(idx).ToList();
                     if (group.Spots != null)
                     {
@@ -1130,7 +1151,7 @@ namespace WaypointQueue.Services
                     }
                     foreach (var c in cars) _standing.Remove(c.Id);
                     if (!fromOuter && idx > 0) Stand(cars.Take(idx).ToList(), group.Spots?.Take(idx).ToList(), group.CutFromFront);
-                    cutFront = group.CutFromFront;
+                    cutFront = cutEndPref == ManagedWaypoint.ReconnectCutEnd.OppositeEnd ? !group.CutFromFront : group.CutFromFront;
                     return true;
                 }
 
@@ -1143,7 +1164,15 @@ namespace WaypointQueue.Services
 
                 List<Car> ordered;
                 Car.End end;
-                if (coupleEnd.HasValue && at > 0 && at < real.Count - 1)
+                if (cutEndPref == ManagedWaypoint.ReconnectCutEnd.OppositeEnd && real.Count > 1)
+                {
+                    bool targetNearA = at <= real.Count / 2;
+                    Car farTarget = targetNearA ? real[real.Count - 1] : real[0];
+                    end = farTarget.LogicalToEnd(targetNearA ? Car.LogicalEnd.B : Car.LogicalEnd.A);
+                    ordered = targetNearA ? Enumerable.Reverse(real).ToList() : real;
+                    target = farTarget;
+                }
+                else if (coupleEnd.HasValue && at > 0 && at < real.Count - 1)
                 {
                     end = coupleEnd.Value;
                     ordered = target.EndToLogical(end) == Car.LogicalEnd.B

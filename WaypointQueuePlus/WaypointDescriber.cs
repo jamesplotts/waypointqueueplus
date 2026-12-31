@@ -120,7 +120,7 @@ namespace WaypointQueue
             if (waypoint.WillSeekNearestCoupling)
                 return "couple with the nearest car";
             if (waypoint.WillCoupleBack)
-                return "couple back to last cut";
+                return "couple back to last cut" + DescribeReconnectEnds(waypoint);
             if (waypoint.WillCoupleToWaypointCut)
             {
                 if (!string.IsNullOrEmpty(waypoint.CoupleBackFromWaypointId) && !string.IsNullOrEmpty(waypoint.LocomotiveId) && State.ModStateManager.Shared != null)
@@ -128,11 +128,27 @@ namespace WaypointQueue
                     var st = State.ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
                     int srcIdx = st?.Waypoints?.FindIndex(w => w.Id == waypoint.CoupleBackFromWaypointId) ?? -1;
                     if (srcIdx >= 0)
-                        return $"couple to cut from #{srcIdx + 1}";
+                        return $"couple to cut from #{srcIdx + 1}" + DescribeReconnectEnds(waypoint);
                 }
-                return "couple to earlier cut";
+                return "couple to earlier cut" + DescribeReconnectEnds(waypoint);
             }
             return null;
+        }
+
+        private static string DescribeReconnectEnds(ManagedWaypoint waypoint)
+        {
+            List<string> parts = [];
+            if (waypoint.CoupleBackCutEnd == ReconnectCutEnd.SameEnd)
+                parts.Add("same end");
+            else if (waypoint.CoupleBackCutEnd == ReconnectCutEnd.OppositeEnd)
+                parts.Add("opposite end");
+
+            if (waypoint.CoupleBackTrainEnd == ReconnectTrainEnd.Front)
+                parts.Add("front");
+            else if (waypoint.CoupleBackTrainEnd == ReconnectTrainEnd.Rear)
+                parts.Add("rear");
+
+            return parts.Count > 0 ? $" ({string.Join(", ", parts)})" : "";
         }
 
         private static string DescribeUncoupling(ManagedWaypoint waypoint)
@@ -152,6 +168,10 @@ namespace WaypointQueue
                     return "cut at " + CarName(waypoint.UncouplingSearchResultCar, null);
                 case UncoupleMode.AllExceptLocomotives:
                     return "cut all cars";
+                case UncoupleMode.AllFrontCars:
+                    return "cut all front cars";
+                case UncoupleMode.AllRearCars:
+                    return "cut all rear cars";
                 case UncoupleMode.ByOpsPositionStatus:
                     return waypoint.MatchOpsPositionStatus == OpsPositionStatus.NotSpotted
                         ? "cut unspotted cars"

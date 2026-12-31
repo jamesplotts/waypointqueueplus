@@ -447,69 +447,150 @@ namespace WaypointQueue.Services
             }
         }
 
-        internal static bool TryPlanCoupleToCut(BaseLocomotive locomotive, Car carInCut, out OrderWaypoint order, out Car chosenCar, out string problem)
+        internal static bool TryPlanCoupleToCut(
+            BaseLocomotive locomotive,
+            Car carInCut,
+            out OrderWaypoint order,
+            out Car chosenCar,
+            out string problem,
+            ManagedWaypoint.ReconnectCutEnd cutEndPref = ManagedWaypoint.ReconnectCutEnd.Auto,
+            ManagedWaypoint.ReconnectTrainEnd trainEndPref = ManagedWaypoint.ReconnectTrainEnd.Auto,
+            Car.End? recordedCutEnd = null)
         {
             order = default;
             chosenCar = null;
             problem = null;
 
             List<Car> group = [.. carInCut.EnumerateCoupled(Car.LogicalEnd.A)];
-            List<Car> candidates = group.Count > 1 ? [group[0], group[group.Count - 1]] : [carInCut];
+            List<(Car Car, Car.End End)> candidateEnds = [];
 
-            var view = Graph.Shared.Current;
-            PlacementPlan? best = null;
-            float bestCost = float.MaxValue;
-
-            foreach (Car candidate in candidates.Distinct())
+            if (group.Count > 1)
             {
-                foreach (Car.End end in new[] { Car.End.F, Car.End.R })
+                Car first = group[0];
+                Car last = group[group.Count - 1];
+                int cutIdx = group.IndexOf(carInCut);
+                Car sameCar = cutIdx <= group.Count / 2 ? first : last;
+                Car oppositeCar = sameCar == first ? last : first;
+
+                List<Car> chosenCars = cutEndPref switch
                 {
-                    if (candidate[candidate.EndToLogical(end)].IsCoupled)
-                        continue;
+                    ManagedWaypoint.ReconnectCutEnd.SameEnd => [sameCar],
+                    ManagedWaypoint.ReconnectCutEnd.OppositeEnd => [oppositeCar],
+                    _ => [first, last]
+                };
 
-                    Location mark;
-                    try
+                foreach (Car c in chosenCars.Distinct())
+                {
+                    foreach (Car.End e in new[] { Car.End.F, Car.End.R })
                     {
-                        mark = PosedWaypoint.CouplerMark(view, candidate, end);
+                        if (!c[c.EndToLogical(e)].IsCoupled)
+                            candidateEnds.Add((c, e));
                     }
-                    catch
+                }
+            }
+            else
+            {
+                if (recordedCutEnd.HasValue && cutEndPref != ManagedWaypoint.ReconnectCutEnd.Auto)
+                {
+                    Car.End targetEnd = cutEndPref == ManagedWaypoint.ReconnectCutEnd.SameEnd
+                        ? recordedCutEnd.Value
+                        : (recordedCutEnd.Value == Car.End.F ? Car.End.R : Car.End.F);
+                    if (!carInCut[carInCut.EndToLogical(targetEnd)].IsCoupled)
+                        candidateEnds.Add((carInCut, targetEnd));
+                }
+                else
+                {
+                    foreach (Car.End e in new[] { Car.End.F, Car.End.R })
                     {
-                        continue;
-                    }
-
-                    foreach (WaypointEnd arriving in new[] { WaypointEnd.A, WaypointEnd.B })
-                    {
-                        PlacementPlan plan;
-                        try
-                        {
-                            plan = PosedWaypoint.Plan(locomotive, view, mark, candidate.id, arriving, WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark)), null, end);
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-
-                        if (!plan.IsPlanned || !plan.Waypoint.HasValue)
-                        {
-                            problem ??= plan.Message;
-                            continue;
-                        }
-
-                        var (dist, reversals) = MeasurePlan(plan);
-                        float cost = dist + reversals * CoupleReversalCost;
-                        if (best.HasValue && cost >= bestCost)
-                            continue;
-
-                        best = plan;
-                        bestCost = cost;
-                        chosenCar = candidate;
+                        if (!carInCut[carInCut.EndToLogical(e)].IsCoupled)
+                            candidateEnds.Add((carInCut, e));
                     }
                 }
             }
 
-            if (best.HasValue)
+            WaypointEnd locoFrontEnd = FrontAtB(locomotive) ? WaypointEnd.B : WaypointEnd.A;
+            WaypointEnd locoRearEnd = locoFrontEnd == WaypointEnd.A ? WaypointEnd.B : WaypointEnd.A;
+            WaypointEnd[] arrivingEnds = trainEndPref switch
             {
-                order = best.Value.Waypoint.Value;
+                ManagedWaypoint.ReconnectTrainEnd.Front => [locoFrontEnd],
+                ManagedWaypoint.ReconnectTrainEnd.Rear => [locoRearEnd],
+                _ => [WaypointEnd.A, WaypointEnd.B]
+            };
+
+            var view = Graph.Shared.Current;
+            List<Car> trainCars = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+            float trainLen = AutoEngineerPlanner.CalculateTotalLength(trainCars);
+            bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+
+            OrderWaypoint? bestOrder = null;
+            float bestCost = float.MaxValue;
+
+            foreach (var (candidate, end) in candidateEnds)
+            {
+                Location mark;
+                try
+                {
+                    mark = PosedWaypoint.CouplerMark(view, candidate, end);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                BodyToward bodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark));
+
+                foreach (WaypointEnd arriving in arrivingEnds)
+                {
+                    PlacementPlan plan = default;
+                    bool planned = false;
+                    try
+                    {
+                        plan = PosedWaypoint.Plan(locomotive, view, mark, candidate.id, arriving, bodyToward, null, end);
+                        planned = plan.IsPlanned && plan.Waypoint.HasValue;
+                    }
+                    catch { }
+
+                    if (planned)
+                    {
+                        var (dist, reversals) = MeasurePlan(plan);
+                        float cost = dist + reversals * CoupleReversalCost;
+                        if (!bestOrder.HasValue || cost < bestCost)
+                        {
+                            bestOrder = plan.Waypoint.Value;
+                            bestCost = cost;
+                            chosenCar = candidate;
+                        }
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(plan.Message))
+                    {
+                        problem ??= plan.Message;
+                    }
+
+                    // PosedWaypoint.Plan only checks Orders.Forward; also try !Orders.Forward so
+                    // explicit Same/Opposite/Front/Rear choices can reverse out to reach the chosen end.
+                    try
+                    {
+                        OrderWaypoint revCand = PosedWaypoint.CoupleOrder(locomotive, view, candidate, end, arriving);
+                        if (AutoEngineerPlanner.TryPlanRoute(locomotive, trainCars, trainLen, !forward, revCand, view, out _, out _, out _, out float revDist, out _))
+                        {
+                            float cost = revDist + CoupleReversalCost;
+                            if (!bestOrder.HasValue || cost < bestCost)
+                            {
+                                bestOrder = revCand;
+                                bestCost = cost;
+                                chosenCar = candidate;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (bestOrder.HasValue)
+            {
+                order = bestOrder.Value;
                 problem = null;
                 return true;
             }

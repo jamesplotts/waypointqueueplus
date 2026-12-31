@@ -1333,7 +1333,19 @@ namespace WaypointQueue
                 return false;
             }
 
-            if (!SmartSwitchingService.TryPlanCoupleToCut(wp.Locomotive, targetCar, out OrderWaypoint order, out Car chosenCar, out string problem))
+            Car.End? recordedCutEnd = wp.WillCoupleToWaypointCut
+                ? (!string.IsNullOrEmpty(wp.CoupleBackFromWaypointId) && locoState != null && locoState.CutCarEndByWaypointId.TryGetValue(wp.CoupleBackFromWaypointId, out Car.End mappedEnd) ? (Car.End?)mappedEnd : null)
+                : locoState?.LastLeftCarEnd;
+
+            if (!SmartSwitchingService.TryPlanCoupleToCut(
+                wp.Locomotive,
+                targetCar,
+                out OrderWaypoint order,
+                out Car chosenCar,
+                out string problem,
+                wp.CoupleBackCutEnd,
+                wp.CoupleBackTrainEnd,
+                recordedCutEnd))
             {
                 throw new CouplingException(problem, wp);
             }
@@ -1356,6 +1368,29 @@ namespace WaypointQueue
             var state = WaypointQueue.State.ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
             state.LastLeftCarId = cutCarId;
             state.CutCarIdByWaypointId[waypoint.Id] = cutCarId;
+
+            Car.End? cutEnd = null;
+            try
+            {
+                if (waypoint.Locomotive != null && Graph.Shared != null
+                    && TrainController.Shared != null
+                    && TrainController.Shared.TryGetCarForId(cutCarId, out Car cutCar) && cutCar != null)
+                {
+                    var view = Graph.Shared.Current;
+                    Vector3 locoPos = waypoint.Locomotive.GetCenterPosition(view);
+                    Vector3 posF = Graph.Shared.GetPosition(global::Model.AI.Waypoints.PosedWaypoint.CouplerMark(view, cutCar, Car.End.F));
+                    Vector3 posR = Graph.Shared.GetPosition(global::Model.AI.Waypoints.PosedWaypoint.CouplerMark(view, cutCar, Car.End.R));
+                    cutEnd = Vector3.Distance(posF, locoPos) <= Vector3.Distance(posR, locoPos) ? Car.End.F : Car.End.R;
+                }
+            }
+            catch { }
+
+            if (cutEnd.HasValue)
+            {
+                state.LastLeftCarEnd = cutEnd.Value;
+                state.CutCarEndByWaypointId[waypoint.Id] = cutEnd.Value;
+            }
+
             WaypointQueue.State.ModStateManager.Shared.SaveLocoWaypointState(waypoint.LocomotiveId, state);
         }
 
@@ -1870,7 +1905,7 @@ namespace WaypointQueue
                     : uncouplingService.FindDropoffBySpecificCar(waypoint, carCoupledTo);
             }
 
-            if (waypoint.WillUncoupleAllExceptLocomotives)
+            if (waypoint.WillUncoupleAllExceptLocomotives || waypoint.WillUncoupleAllFrontCars || waypoint.WillUncoupleAllRearCars)
             {
                 carsToCut = isPickup
                     ? uncouplingService.FindPickupAllExceptLocomotives(waypoint, carCoupledTo)
@@ -1934,6 +1969,16 @@ namespace WaypointQueue
                     RecordCutCarForWaypoint(waypoint, sampleCutCar.id);
                 }
                 return;
+            }
+
+            if (waypoint.WillUncoupleAllFrontCars || waypoint.WillUncoupleAllRearCars)
+            {
+                bool cutFront = waypoint.WillUncoupleAllFrontCars;
+                carsToCut = uncouplingService.FindCutAllOnSide(waypoint, cutFront);
+                if (carsToCut.Count == 0)
+                {
+                    throw new UncouplingException($"No cars in {(cutFront ? "front of" : "rear of")} {waypoint.Locomotive.Ident} to cut.", waypoint);
+                }
             }
 
             if (waypoint.WillUncoupleByOpsPositionStatus || waypoint.WillUncoupleByLoadStatus)

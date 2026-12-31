@@ -1030,7 +1030,7 @@ namespace WaypointQueue.UI
                     BuildUncoupleBySpecificCarField(waypoint, builder, onWaypointChange);
                 }
 
-                if (!waypoint.HasAnyCouplingOrders && waypoint.WillUncoupleAllExceptLocomotives)
+                if (!waypoint.HasAnyCouplingOrders && (waypoint.WillUncoupleAllExceptLocomotives || waypoint.WillUncoupleAllFrontCars || waypoint.WillUncoupleAllRearCars))
                 {
                     BuildUncoupleAllExceptLocomotive(waypoint, builder, onWaypointChange);
                 }
@@ -1063,6 +1063,11 @@ namespace WaypointQueue.UI
                 if (!waypoint.IsCoupling && waypoint.WillCoupleToWaypointCut)
                 {
                     BuildCoupleFromWaypointField(waypoint, waypointOwnerId, index, isRouteWindow, builder, onWaypointChange);
+                }
+
+                if (!waypoint.IsCoupling && (waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyWaiting)
+                {
+                    BuildCoupleBackEndFields(waypoint, builder, onWaypointChange);
                 }
 
                 if ((waypoint.WillSeekNearestCoupling || waypoint.WillSeekSpecificCarCoupling || waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
@@ -1919,6 +1924,14 @@ namespace WaypointQueue.UI
                 {
                     labelText = "Nearest car upon arrival";
                 }
+                else if (waypoint.WillCoupleBack)
+                {
+                    labelText = "Last cut upon arrival";
+                }
+                else if (waypoint.WillCoupleToWaypointCut)
+                {
+                    labelText = "Referenced cut upon arrival";
+                }
 
                 field.AddLabel(labelText);
             }));
@@ -1961,6 +1974,10 @@ namespace WaypointQueue.UI
                 By waybill status - Choose either complete or incomplete waybills to uncouple a block of cars with matching waybill status.
 
                 All except locomotives - Uncouples all cars except locomotives and tenders.
+
+                All front cars - Uncouples all cars in front of the locomotive (keeping locomotives, tenders, and rear cars).
+
+                All rear cars - Uncouples all cars behind the locomotive/tender (keeping locomotives, tenders, and front cars).
                 """;
 
             if (waypoint.WillPostCoupleCutPickup)
@@ -2020,10 +2037,17 @@ namespace WaypointQueue.UI
                 (ManagedWaypoint.UncoupleMode.AllExceptLocomotives, "All except locomotives" )
             };
 
+            if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff)
+            {
+                uncoupleModeDropdownOrder.Add((ManagedWaypoint.UncoupleMode.AllFrontCars, "All front cars"));
+                uncoupleModeDropdownOrder.Add((ManagedWaypoint.UncoupleMode.AllRearCars, "All rear cars"));
+            }
+
             var uncoupleModeValues = uncoupleModeDropdownOrder.Select(x => x.Item1).ToList();
             var uncoupleModeLabels = uncoupleModeDropdownOrder.Select(x => x.Item2).ToList();
 
             int currentSelected = uncoupleModeValues.FindIndex(x => x == waypoint.UncouplingMode);
+            if (currentSelected < 0) currentSelected = 0;
             var uncouplingModeField = builder.AddField(label, builder.AddDropdown(uncoupleModeLabels, currentSelected, (int value) =>
                 {
                     waypoint.UncouplingMode = uncoupleModeValues[value];
@@ -2437,7 +2461,7 @@ namespace WaypointQueue.UI
                 BuildUncoupleBySpecificCarField(waypoint, builder, onWaypointChange);
             }
 
-            if (waypoint.WillUncoupleAllExceptLocomotives)
+            if (waypoint.WillUncoupleAllExceptLocomotives || waypoint.WillUncoupleAllFrontCars || waypoint.WillUncoupleAllRearCars)
             {
                 BuildUncoupleAllExceptLocomotive(waypoint, builder, onWaypointChange);
             }
@@ -2582,6 +2606,25 @@ namespace WaypointQueue.UI
                 waypoint.CoupleBackFromWaypointId = ids[idx];
                 onWaypointChange(waypoint);
             }));
+        }
+
+        private void BuildCoupleBackEndFields(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        {
+            List<string> cutEndLabels = ["Auto (nearest)", "Same end (where cut)", "Opposite end (far end)"];
+            var cutEndField = builder.AddField("Cut end", builder.AddDropdown(cutEndLabels, (int)waypoint.CoupleBackCutEnd, idx =>
+            {
+                waypoint.CoupleBackCutEnd = (ManagedWaypoint.ReconnectCutEnd)idx;
+                onWaypointChange(waypoint);
+            }));
+            AddLabelOnlyTooltip(cutEndField, "Cut end to couple to", "Choose which end of the cut cars to couple to: Auto picks the shortest route, Same end couples where you uncoupled, Opposite end couples to the far end of the cut.");
+
+            List<string> trainEndLabels = ["Auto (nearest)", "Front of train", "Rear of train"];
+            var trainEndField = builder.AddField("Train end", builder.AddDropdown(trainEndLabels, (int)waypoint.CoupleBackTrainEnd, idx =>
+            {
+                waypoint.CoupleBackTrainEnd = (ManagedWaypoint.ReconnectTrainEnd)idx;
+                onWaypointChange(waypoint);
+            }));
+            AddLabelOnlyTooltip(trainEndField, "Train end to couple with", "Choose which end of this train couples onto the cut cars: Auto picks the shortest route, or force Front or Rear of the locomotive/consist.");
         }
 
         private void BuildRunAroundSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
@@ -2793,10 +2836,9 @@ namespace WaypointQueue.UI
 
         private void AddCarCutButtons(ManagedWaypoint waypoint, UIPanelBuilder field, Action<ManagedWaypoint> onWaypointChange, string prefix = null)
         {
-            string pluralCars = waypoint.NumberOfCarsToCut == 1 ? "car" : "cars";
             field.AddLabel($"{prefix}{waypoint.NumberOfCarsToCut}")
                             .TextWrap(TextOverflowModes.Overflow, TextWrappingModes.NoWrap)
-                            .Width(100f);
+                            .Width(54f);
             field.AddButtonCompact("-", delegate
             {
                 int result = Mathf.Max(waypoint.NumberOfCarsToCut - GetOffsetAmount(), 0);
@@ -2813,6 +2855,19 @@ namespace WaypointQueue.UI
                 waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllExceptLocomotives;
                 onWaypointChange(waypoint);
             }).Width(32f);
+            if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff)
+            {
+                field.AddButtonCompact("Front", () =>
+                {
+                    waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllFrontCars;
+                    onWaypointChange(waypoint);
+                }).Width(44f);
+                field.AddButtonCompact("Rear", () =>
+                {
+                    waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllRearCars;
+                    onWaypointChange(waypoint);
+                }).Width(40f);
+            }
         }
 
         private int GetOffsetAmount()
@@ -4081,7 +4136,7 @@ namespace WaypointQueue.UI
 
                 builder.AddField("Destination", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
                 builder.AddField("Uncouple cars", builder.AddToggle(() => uncoupleCars, val => uncoupleCars = val));
-                builder.AddLabel("<size=82%><color=#9a9a9a>Targets the far end of the destination track, automatically configures destination-track uncoupling, and pushes cars cleanly onto spurs. Sorted nearest first.</color></size>");
+                builder.AddLabel("<size=82%><color=#9a9a9a>Targets the far end of empty tracks, couples & drops off cleanly against standing cars on occupied tracks, and pauses with a warning if the track doesn't have enough room to spot your cars. Sorted nearest first.</color></size>");
                 builder.Spacer(12f);
 
                 builder.AlertButtons(btns =>
@@ -4905,6 +4960,10 @@ namespace WaypointQueue.UI
             }
 
             int selectedIdx = 0;
+            int cutEndIdx = 0;
+            int trainEndIdx = 0;
+            List<string> cutEndOptions = ["Auto (nearest)", "Same end (where cut)", "Opposite end (far end)"];
+            List<string> trainEndOptions = ["Auto (nearest)", "Front of train", "Rear of train"];
 
             ModalAlertController.Present((UIPanelBuilder builder, Action dismiss) =>
             {
@@ -4916,6 +4975,8 @@ namespace WaypointQueue.UI
                 });
                 builder.Spacer(8f);
                 builder.AddField("Reconnect to", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
+                builder.AddField("Cut end", builder.AddDropdown(cutEndOptions, cutEndIdx, i => cutEndIdx = i));
+                builder.AddField("Train end", builder.AddDropdown(trainEndOptions, trainEndIdx, i => trainEndIdx = i));
                 builder.AddLabel("<size=82%><color=#9a9a9a>Adds a direct couple-back order with air connected and handbrakes released — no track click or car name needed. Survives saved routes and Copy/Paste.</color></size>");
                 builder.Spacer(12f);
 
@@ -4925,7 +4986,11 @@ namespace WaypointQueue.UI
                     btns.AddButtonMedium("Add Reconnect", () =>
                     {
                         if (selectedIdx < 0 || selectedIdx >= wpIds.Count) return;
-                        WaypointQueueController.Shared.AddReconnectWaypoint(loco, wpIds[selectedIdx]);
+                        WaypointQueueController.Shared.AddReconnectWaypoint(
+                            loco,
+                            wpIds[selectedIdx],
+                            (ManagedWaypoint.ReconnectCutEnd)cutEndIdx,
+                            (ManagedWaypoint.ReconnectTrainEnd)trainEndIdx);
                         dismiss();
                     });
                 });
@@ -4991,6 +5056,28 @@ namespace WaypointQueue.UI
                         AddAndExpand(wp =>
                         {
                             wp.RunAroundMode = ManagedWaypoint.RunAroundSide.Auto;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                });
+
+                builder.Spacer(6f);
+                builder.HStack(row =>
+                {
+                    row.AddButtonMedium("Cut all front cars here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.UncouplingMode = ManagedWaypoint.UncoupleMode.AllFrontCars;
+                        }, pauseIfFirst: false, autoExpand: false);
+                    }).Width(256f);
+                    row.Spacer(6f);
+                    row.AddButtonMedium("Cut all rear cars here", () =>
+                    {
+                        dismiss();
+                        AddAndExpand(wp =>
+                        {
+                            wp.UncouplingMode = ManagedWaypoint.UncoupleMode.AllRearCars;
                         }, pauseIfFirst: false, autoExpand: false);
                     }).Width(256f);
                 });

@@ -56,6 +56,16 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.7 (2026-12-31)
+- **Smart `+ Deliver` on occupied destination tracks:**
+  - When standing cars are already on the destination track (checked both at queue time and again right before dispatch), `+ Deliver` now measures the remaining open track length on the span and automatically **couples to the open standing car** (leaving standing air disconnected and handbrakes set) and performs a **post-coupling dropoff** so delivered cars spot cleanly against them instead of getting stuck short of the end of track.
+  - If there isn't enough open room left on the track to get the delivered cars spotted (or the train can't route its delivery cut into the open end), `+ Deliver` warns at queue time, tags occupied tracks `[occupied]` in the picker, and **pauses with a clear error** at dispatch time showing open feet vs. needed feet (clicking **Retry** automatically unpauses and re-checks the track).
+- **Choose ends on `+ Reconnect` / Couple Back / Couple to Cut:**
+  - Added **Cut end** (`Auto (nearest)`, `Same end (where cut)`, `Opposite end (far end)`) and **Train end** (`Auto (nearest)`, `Front of train`, `Rear of train`) selectors both in the **`+ Reconnect`** modal and directly on the waypoint card, with reverse-start route planning fallback, single-car cut-end tracking, and live consist forecast / hover ghost updates.
+  - Fixed the waypoint card's `Couple to` readout on queued Couple Back / Couple to Cut waypoints to show `"Last cut upon arrival"` / `"Referenced cut upon arrival"` instead of `"Failed to find car"`.
+- **Cut all front / all rear cars:**
+  - Added **`All front cars`** and **`All rear cars`** uncoupling modes (keeping locomotives, tenders, and cars on the opposite side coupled), quick **`Front`** and **`Rear`** buttons beside **`All`** on the By Count row, and one-click **`Cut all front cars here`** / **`Cut all rear cars here`** buttons in the **`+ Here`** modal, fully wired into cut previews, consist forecast, and `+ Reconnect`.
+
 ### 0.9.6 (2026-12-30)
 - **Fixed nearby straight-line coupling on curved/switched & MU consists:**
   - `CouplingService.FindNearbyCouplingInStraightLine` now starts from `PosedWaypoint.CouplerMark` on the train's leading end (guaranteed outward along the track even when a long or MU consist spans curves and multiple switches, instead of a 3D chord that could point backward into the consist), samples every `2 m` so short cars aren't skipped, never accidentally matches a car inside the consist, and checks forward-facing switch branches ahead if the currently lined track ahead is empty.

@@ -35,7 +35,9 @@ namespace WaypointQueue
         public string ChainRouteId { get; set; } = string.Empty;
         public bool? SmartSignals { get; set; }
         public string LastLeftCarId { get; set; } = string.Empty;
+        public Car.End? LastLeftCarEnd { get; set; }
         public Dictionary<string, string> CutCarIdByWaypointId { get; set; } = [];
+        public Dictionary<string, Car.End> CutCarEndByWaypointId { get; set; } = [];
         public LocoPriority Priority { get; set; } = LocoPriority.Manifest;
 
         [JsonIgnore]
@@ -90,8 +92,11 @@ namespace WaypointQueue
                 (ChainRouteId ?? "") == (other.ChainRouteId ?? "") &&
                 SmartSignals == other.SmartSignals &&
                 (LastLeftCarId ?? "") == (other.LastLeftCarId ?? "") &&
+                LastLeftCarEnd == other.LastLeftCarEnd &&
                 CutCarIdByWaypointId.Count == other.CutCarIdByWaypointId.Count &&
                 CutCarIdByWaypointId.All(kv => other.CutCarIdByWaypointId.TryGetValue(kv.Key, out string v) && v == kv.Value) &&
+                CutCarEndByWaypointId.Count == other.CutCarEndByWaypointId.Count &&
+                CutCarEndByWaypointId.All(kv => other.CutCarEndByWaypointId.TryGetValue(kv.Key, out Car.End v) && v == kv.Value) &&
                 Priority == other.Priority &&
                 Waypoints.SequenceEqual(other.Waypoints);
         }
@@ -154,10 +159,19 @@ namespace WaypointQueue
             {
                 dictionary[ValueKeys.LastLeftCarId] = Value.String(LastLeftCarId);
             }
+            if (LastLeftCarEnd.HasValue)
+            {
+                dictionary[ValueKeys.LastLeftCarEnd] = Value.Int((int)LastLeftCarEnd.Value);
+            }
             if (CutCarIdByWaypointId != null && CutCarIdByWaypointId.Count > 0)
             {
                 dictionary[ValueKeys.CutCarIdByWaypointId] = Value.Dictionary(
                     CutCarIdByWaypointId.ToDictionary(kv => kv.Key, kv => Value.String(kv.Value ?? "")));
+            }
+            if (CutCarEndByWaypointId != null && CutCarEndByWaypointId.Count > 0)
+            {
+                dictionary[ValueKeys.CutCarEndByWaypointId] = Value.Dictionary(
+                    CutCarEndByWaypointId.ToDictionary(kv => kv.Key, kv => Value.Int((int)kv.Value)));
             }
             if (Priority != LocoPriority.Manifest)
             {
@@ -202,6 +216,8 @@ namespace WaypointQueue
                 state.SmartSignals = smartSigVal.BoolValue;
             if (dict.TryGetValue(ValueKeys.LastLeftCarId, out Value lastLeftVal) && !lastLeftVal.IsNull)
                 state.LastLeftCarId = lastLeftVal.StringValue ?? "";
+            if (dict.TryGetValue(ValueKeys.LastLeftCarEnd, out Value lastLeftEndVal) && !lastLeftEndVal.IsNull)
+                state.LastLeftCarEnd = (Car.End)lastLeftEndVal.IntValue;
             if (dict.TryGetValue(ValueKeys.CutCarIdByWaypointId, out Value cutMapVal) && !cutMapVal.IsNull && cutMapVal.Type == KeyValue.Runtime.ValueType.Dictionary)
             {
                 foreach (var kv in cutMapVal.DictionaryValue)
@@ -209,6 +225,14 @@ namespace WaypointQueue
                     string carId = kv.Value.StringValueOrDefault(null);
                     if (!string.IsNullOrEmpty(carId))
                         state.CutCarIdByWaypointId[kv.Key] = carId;
+                }
+            }
+            if (dict.TryGetValue(ValueKeys.CutCarEndByWaypointId, out Value cutEndMapVal) && !cutEndMapVal.IsNull && cutEndMapVal.Type == KeyValue.Runtime.ValueType.Dictionary)
+            {
+                foreach (var kv in cutEndMapVal.DictionaryValue)
+                {
+                    if (!kv.Value.IsNull)
+                        state.CutCarEndByWaypointId[kv.Key] = (Car.End)kv.Value.IntValue;
                 }
             }
 
@@ -235,7 +259,9 @@ namespace WaypointQueue
             internal static readonly string ChainRouteId = "wqp_chain_route_id";
             internal static readonly string SmartSignals = "wqp_smart_signals";
             internal static readonly string LastLeftCarId = "wqp_last_left_car_id";
+            internal static readonly string LastLeftCarEnd = "wqp_last_left_car_end";
             internal static readonly string CutCarIdByWaypointId = "wqp_cut_car_id_by_wp_id";
+            internal static readonly string CutCarEndByWaypointId = "wqp_cut_car_end_by_wp_id";
             internal static readonly string Priority = "wqp_priority";
         }
     }
