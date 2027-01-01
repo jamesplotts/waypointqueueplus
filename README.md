@@ -56,6 +56,20 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.8 (2027-01-01)
+- **Fixed track ghost, consist forecast strip, and cut preview orientation:**
+  - `ConsistForecastService` now resolves `wp.PoseIndex` and `wp.LocomotiveFrontEnd` using the exact same rules as `SendToFirstWaypoint`, fixing reversed ghost previews and inverted queue-panel consist/cut orientation after a locomotive's logical front flips (e.g. after coupling, run-around, wye, or turntable).
+  - Fixed `WaypointPreviewer` fallback orientation check and avoided double-flipping `LocomotiveFrontEnd` when `PoseIndex` is active.
+  - `ConsistForecastService` and the card's **Cut preview** now show a clear red warning when a normal cut starts at the locomotive end instead of silently pretending it would cut the opposite side, and **Cut preview** now uses the forecast's arriving orientation and projected consist.
+- **Added Train end direction control for `+ Here` and all `Then couple` modes:**
+  - Exposed the **Train end** (`Auto (nearest)`, `Front of train`, `Rear of train`) selector for **To nearest car** and **To a specific car** coupling modes as well as **Couple back** / **Couple to cut**.
+  - `CouplingService` now plans posed zero-reversal couple orders respecting **Train end** (and scans both ends on `+ Here` when set to `Auto`), preventing Auto Engineer from turning the engine around to couple from the opposite end.
+- **Fixed `+ Deliver` dynamically adapting to live consist changes:**
+  - Occupied-track deliveries now always use live `ByDestinationTrack` post-coupling dropoff (never a frozen `ByCount` from queue time), `SendToFirstWaypoint` always refreshes cut end & `LocomotiveFrontEnd` on clear tracks too, skips uncoupling cleanly if 0 matching cars remain, and flips the cut end automatically if the train arrives reversed so it never tries to cut the locomotive/tender.
+- **Fixed coupling when already sitting against the target car & 0 MPH speed lock:**
+  - Proactively backs off 6 m before dispatching a coupling waypoint whenever the consist's open coupler is already within 3 m of the target car (preventing AE from refusing or stalling against handbraked cars).
+  - Also detects AE stalls (`MaxSpeedMph == 0`) or `"Route to waypoint is blocked."` right against the target car, automatically restores the locomotive's previous max speed (or 35 mph), and performs the 6 m back-off-to-recouple; resuming a paused queue or adding a new waypoint also recovers if a prior stall left AE Waypoint max speed stuck at 0 mph.
+
 ### 0.9.7 (2026-12-31)
 - **Smart `+ Deliver` on occupied destination tracks:**
   - When standing cars are already on the destination track (checked both at queue time and again right before dispatch), `+ Deliver` now measures the remaining open track length on the span and automatically **couples to the open standing car** (leaving standing air disconnected and handbrakes set) and performs a **post-coupling dropoff** so delivered cars spot cleanly against them instead of getting stuck short of the end of track.

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Track;
 using Track.Search;
+using UI.Waypoints;
 using UnityEngine;
 using WaypointQueue.Model;
 using WaypointQueue.State;
@@ -381,10 +382,12 @@ namespace WaypointQueue.Services
                         : "Couples to the nearest standing car when the waypoint runs";
                     var unknowns = Enumerable.Range(0, count).Select(_ => ForecastCar.Unknown(_unknownCounter++)).ToList();
                     foreach (var u in unknowns) result.Added.Add(u.Id);
-                    bool attachFront = ArrivingFront(wp) ?? false;
+                    bool attachFront = wp.CoupleBackTrainEnd != ManagedWaypoint.ReconnectTrainEnd.Auto
+                        ? wp.CoupleBackTrainEnd == ManagedWaypoint.ReconnectTrainEnd.Front
+                        : (ArrivingFront(wp) ?? false);
                     if (attachFront) Train.InsertRange(0, unknowns);
                     else Train.AddRange(unknowns);
-                    Place(wp);
+                    if (!wp.ExecuteInPlace) Place(wp);
                     return;
                 }
 
@@ -409,7 +412,7 @@ namespace WaypointQueue.Services
                 }
 
                 bool? explicitFront = ArrivingFront(wp);
-                if (isBackRef && wp.CoupleBackTrainEnd != ManagedWaypoint.ReconnectTrainEnd.Auto)
+                if (!wp.IsCoupling && wp.CoupleBackTrainEnd != ManagedWaypoint.ReconnectTrainEnd.Auto)
                 {
                     explicitFront = wp.CoupleBackTrainEnd == ManagedWaypoint.ReconnectTrainEnd.Front;
                 }
@@ -638,6 +641,12 @@ namespace WaypointQueue.Services
 
                 if (leaving.Any(c => c.Id == _loco.id))
                 {
+                    if (!wp.TakeUncoupledCarsAsActiveCut)
+                    {
+                        result.Problem = true;
+                        result.Note = "Cut starts at the locomotive end — switch Cut From to Furthest (or enable Make uncoupled cars active)";
+                        return;
+                    }
                     HashSet<string> leavingIds = [.. leaving.Select(c => c.Id)];
                     List<ForecastCar> otherSide = Train.Where(c => !leavingIds.Contains(c.Id)).ToList();
                     if (otherSide.Count == 0)
@@ -773,8 +782,9 @@ namespace WaypointQueue.Services
 
                 try
                 {
-                    TrackSegment.End side = wp.BodyToward != BodyToward.Unspecified
-                        ? WaypointPose.ToSegmentEnd(wp.BodyToward)
+                    ResolvePoseForForecast(wp, mark, out _, out BodyToward bodyToward);
+                    TrackSegment.End side = bodyToward != BodyToward.Unspecified
+                        ? WaypointPose.ToSegmentEnd(bodyToward)
                         : GuessSide(mark, previous);
 
                     bool? explicitFront = ArrivingFront(wp);
@@ -1036,10 +1046,33 @@ namespace WaypointQueue.Services
                 return null;
             }
 
+            private void ResolvePoseForForecast(ManagedWaypoint wp, Location mark, out WaypointEnd arrivingEnd, out BodyToward bodyToward)
+            {
+                arrivingEnd = wp.ArrivingEnd;
+                bodyToward = wp.BodyToward;
+                if (wp.PoseIndex >= 0 && wp.PoseIndex < WaypointPoseCycle.Options.Length && _view != null && mark.IsValid)
+                {
+                    var poseOption = WaypointPoseCycle.Options[wp.PoseIndex];
+                    var nearSide = WaypointPoseCycle.NearSideOf(_view, mark, _loco, out _);
+                    (arrivingEnd, bodyToward) = poseOption.ToOrderFields(_loco, nearSide);
+                }
+                else if (wp.LocomotiveFrontEnd.HasValue && arrivingEnd != WaypointEnd.Nearest)
+                {
+                    ConsistEnd currentFront = PosedWaypoint.FrontEnd(_loco);
+                    if (currentFront != wp.LocomotiveFrontEnd.Value)
+                    {
+                        arrivingEnd = PosedWaypoint.Flipped(arrivingEnd);
+                    }
+                }
+            }
+
             private bool? ArrivingFront(ManagedWaypoint wp)
             {
-                if (wp.ArrivingEnd == WaypointEnd.Nearest) return null;
-                bool arrivesAtB = wp.ArrivingEnd == WaypointEnd.B;
+                Location mark = Location.Invalid;
+                if (wp != null) wp.TryResolveLocation(out mark);
+                ResolvePoseForForecast(wp, mark, out WaypointEnd arrivingEnd, out _);
+                if (arrivingEnd == WaypointEnd.Nearest) return null;
+                bool arrivesAtB = arrivingEnd == WaypointEnd.B;
                 return arrivesAtB == FrontAtB;
             }
 

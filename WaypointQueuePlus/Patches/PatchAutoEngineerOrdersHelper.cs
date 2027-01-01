@@ -89,11 +89,15 @@ namespace WaypointQueue
             {
                 AutoEngineerService autoEngineerService = ModLocator.ServiceProvider.GetService<AutoEngineerService>();
                 var ordersHelper = autoEngineerService.GetOrdersHelper(loco);
-                if (ordersHelper.Mode != AutoEngineerMode.Waypoint || maxSpeedMph.HasValue)
+                if (ordersHelper.Mode != AutoEngineerMode.Waypoint || maxSpeedMph.HasValue || (ordersHelper.Orders.MaxSpeedMph == 0 && loco.HasFuel))
                 {
                     // Avoid vanilla BuildCommand rounding a creeping Manual-mode engine (0.1–5 mph)
-                    // into a permanent 5 mph waypoint speed limit when no speed was explicitly requested.
-                    int? speedToSet = maxSpeedMph ?? (ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35);
+                    // into a permanent 5 mph waypoint speed limit, and recover if a previous stall left
+                    // AE Waypoint max speed stuck at 0 mph.
+                    int fallbackMph = WaypointQueueController.Shared != null
+                        ? WaypointQueueController.Shared.GetPreferredSpeedMph(loco.id)
+                        : 35;
+                    int? speedToSet = maxSpeedMph ?? (ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : fallbackMph);
                     ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: speedToSet, null, null);
                 }
             }

@@ -116,9 +116,9 @@ namespace WaypointQueue
             if (waypoint.IsCoupling)
                 return "couple with " + CarName(waypoint.CoupleToCar, waypoint.CoupleToCarId);
             if (waypoint.WillSeekSpecificCarCoupling)
-                return "couple with " + CarName(waypoint.CouplingSearchResultCar, null);
+                return "couple with " + CarName(waypoint.CouplingSearchResultCar, null) + DescribeTrainEndOnly(waypoint);
             if (waypoint.WillSeekNearestCoupling)
-                return "couple with the nearest car";
+                return "couple with the nearest car" + DescribeTrainEndOnly(waypoint);
             if (waypoint.WillCoupleBack)
                 return "couple back to last cut" + DescribeReconnectEnds(waypoint);
             if (waypoint.WillCoupleToWaypointCut)
@@ -133,6 +133,16 @@ namespace WaypointQueue
                 return "couple to earlier cut" + DescribeReconnectEnds(waypoint);
             }
             return null;
+        }
+
+        private static string DescribeTrainEndOnly(ManagedWaypoint waypoint)
+        {
+            return waypoint.CoupleBackTrainEnd switch
+            {
+                ReconnectTrainEnd.Front => " (front)",
+                ReconnectTrainEnd.Rear => " (rear)",
+                _ => ""
+            };
         }
 
         private static string DescribeReconnectEnds(ManagedWaypoint waypoint)

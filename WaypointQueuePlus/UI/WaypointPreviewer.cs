@@ -74,8 +74,10 @@ namespace WaypointQueue.UI
                 }
                 else if (waypoint.Locomotive != null && waypoint.LocomotiveFrontEnd.HasValue)
                 {
-                    var consistEnd = PosedWaypoint.FrontEnd(waypoint.Locomotive);
-                    bool frontOnMark = waypoint.LocomotiveFrontEnd.Value == consistEnd;
+                    ConsistEnd? arrivingConsistEnd = PosedWaypoint.ToConsistEnd(waypoint.ArrivingEnd);
+                    bool frontOnMark = arrivingConsistEnd.HasValue
+                        ? arrivingConsistEnd.Value == waypoint.LocomotiveFrontEnd.Value
+                        : true;
                     var bodySide = waypoint.BodyToward == BodyToward.SegmentEndA ? TrackSegment.End.A : TrackSegment.End.B;
                     _nearSide = WaypointPoseCycle.NearSideOf(Graph.Shared.Current, waypoint.Location, waypoint.Locomotive, out _);
                     bool bodyOnNearSide = _nearSide == bodySide;

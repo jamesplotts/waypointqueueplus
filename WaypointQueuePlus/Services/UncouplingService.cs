@@ -86,6 +86,25 @@ namespace WaypointQueue
             List<Car> consistFromEnd = GetConsistForCutFromEnd(wp);
             var matchFunction = GetCarMatchFunction(wp, isPostCoupleCut: false);
             List<Car> carsToCut = matchFunction(consistFromEnd);
+
+            // For "+ Deliver" waypoints, if the train arrived facing the opposite way from when
+            // the waypoint was queued, scanning from the nominal end could sweep through the
+            // locomotive/tender. Fall back to the opposite end when that yields a clean car-only cut.
+            if (!string.IsNullOrEmpty(wp.DeliveryTrackPositionId)
+                && !wp.ExcludeMatchingCarsFromCut
+                && !wp.TakeUncoupledCarsAsActiveCut
+                && (carsToCut.Count == 0 || carsToCut.Any(c => carService.IsCarLocomotiveType(c))))
+            {
+                List<Car> reversed = [.. consistFromEnd];
+                reversed.Reverse();
+                List<Car> altCut = matchFunction(reversed);
+                if (altCut.Count > 0 && !altCut.Any(c => carService.IsCarLocomotiveType(c)))
+                {
+                    ModLocator.Loader.Log($"WQP Delivery cut flipped end to avoid locomotive ({altCut.Count} cars).");
+                    return altCut;
+                }
+            }
+
             return carsToCut;
         }
 

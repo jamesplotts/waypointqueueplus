@@ -63,6 +63,67 @@ namespace WaypointQueue
         private readonly HashSet<string> _pendingBackOffRecoupleByLocoId = [];
         private readonly HashSet<string> _awaitingBackOffFinishByLocoId = [];
         private readonly HashSet<string> _backOffAttemptedWpIds = [];
+        private readonly Dictionary<string, int> _lastNonZeroSpeedByLocoId = [];
+
+        internal int GetPreferredSpeedMph(string locoId)
+        {
+            return !string.IsNullOrEmpty(locoId) && _lastNonZeroSpeedByLocoId.TryGetValue(locoId, out int mph) && mph > 0
+                ? mph
+                : 35;
+        }
+
+        private void EnsureNonZeroWaypointSpeed(BaseLocomotive loco, AutoEngineerOrdersHelper ordersHelper, bool notify = false)
+        {
+            if (loco == null || !loco.HasFuel) return;
+            if (ordersHelper.Orders.Mode == AutoEngineerMode.Waypoint && ordersHelper.Orders.MaxSpeedMph == 0)
+            {
+                int restoreMph = GetPreferredSpeedMph(loco.id);
+                ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: restoreMph, null, null);
+                ModLocator.Loader.Log($"WQP: restored {loco.Ident} max speed from 0 to {restoreMph} mph");
+                if (notify)
+                {
+                    global::UI.Common.Toast.Present($"{loco.Ident}: restored max speed to {restoreMph} mph");
+                }
+            }
+        }
+
+        private static bool IsSittingAgainstTargetCar(BaseLocomotive loco, Car targetCar, float thresholdMeters = 3.0f)
+        {
+            if (loco == null || targetCar == null || Graph.Shared == null)
+                return false;
+
+            try
+            {
+                List<Car> consist = [.. loco.EnumerateCoupled(Car.LogicalEnd.A)];
+                if (consist.Count == 0 || consist.Contains(targetCar))
+                    return false;
+
+                var view = Graph.Shared.Current;
+                List<Vector3> ownOpenEnds = [];
+                Car first = consist[0];
+                Car last = consist[consist.Count - 1];
+                foreach (var (car, lEnd) in new[] { (first, Car.LogicalEnd.A), (last, Car.LogicalEnd.B) })
+                {
+                    if (!car[lEnd].IsCoupled)
+                        ownOpenEnds.Add(Graph.Shared.GetPosition(PosedWaypoint.CouplerMark(view, car, car.LogicalToEnd(lEnd))));
+                }
+                if (ownOpenEnds.Count == 0) return false;
+
+                foreach (Car.End tEnd in new[] { Car.End.F, Car.End.R })
+                {
+                    if (targetCar[targetCar.EndToLogical(tEnd)].IsCoupled)
+                        continue;
+                    Vector3 targetPos = Graph.Shared.GetPosition(PosedWaypoint.CouplerMark(view, targetCar, tEnd));
+                    foreach (Vector3 ownPos in ownOpenEnds)
+                    {
+                        if (Vector3.Distance(ownPos, targetPos) <= thresholdMeters)
+                            return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
 
         private sealed class QueueClipboardData
         {
@@ -130,6 +191,7 @@ namespace WaypointQueue
             _pendingBackOffRecoupleByLocoId.Clear();
             _awaitingBackOffFinishByLocoId.Clear();
             _backOffAttemptedWpIds.Clear();
+            _lastNonZeroSpeedByLocoId.Clear();
             _clipboard = null;
             _timeSinceLastRerouteByLocoId.Clear();
             _rerouteRequestLocoIdQueue.Clear();
@@ -223,12 +285,34 @@ namespace WaypointQueue
                     continue;
                 }
 
-                // Back-off-to-recouple recovery when AE reports "Already positioned at waypoint." against an adjacent uncoupled car.
+                if (ordersHelper.Orders.MaxSpeedMph > 0)
+                {
+                    _lastNonZeroSpeedByLocoId[entry.LocomotiveId] = ordersHelper.Orders.MaxSpeedMph;
+                }
+
+                // Recover if AE stalled against an adjacent uncoupled target car and zeroed MaxSpeedMph
+                if (entry.UnresolvedWaypoint != null
+                    && entry.UnresolvedWaypoint.IsCoupling
+                    && ordersHelper.Orders.MaxSpeedMph == 0
+                    && entry.Locomotive.HasFuel
+                    && entry.Locomotive.IsStopped(1f)
+                    && entry.UnresolvedWaypoint.TryResolveCoupleToCar(out Car stalledTarget)
+                    && stalledTarget != null
+                    && !entry.Locomotive.EnumerateCoupled().Contains(stalledTarget)
+                    && IsSittingAgainstTargetCar(entry.Locomotive, stalledTarget, 3.5f)
+                    && _backOffAttemptedWpIds.Add(entry.UnresolvedWaypoint.Id))
+                {
+                    EnsureNonZeroWaypointSpeed(entry.Locomotive, ordersHelper, notify: true);
+                    _pendingBackOffRecoupleByLocoId.Add(entry.LocomotiveId);
+                }
+
+                // Back-off-to-recouple recovery when AE reports "Already positioned at waypoint." / blocked / stalled against an adjacent uncoupled car.
                 if (_pendingBackOffRecoupleByLocoId.Remove(entry.LocomotiveId)
                     && entry.UnresolvedWaypoint != null
                     && entry.UnresolvedWaypoint.IsCoupling
                     && entry.UnresolvedWaypoint.TryResolveCoupleToCar(out Car backOffTarget))
                 {
+                    EnsureNonZeroWaypointSpeed(entry.Locomotive, ordersHelper);
                     if (SmartSwitchingService.TryPlanBackOff(entry.Locomotive, backOffTarget, out OrderWaypoint backOffOrder))
                     {
                         _awaitingBackOffFinishByLocoId.Add(entry.LocomotiveId);
@@ -245,6 +329,7 @@ namespace WaypointQueue
                     if (!_autoEngineerService.HasActiveWaypoint(ordersHelper) && entry.Locomotive.IsStopped(1f))
                     {
                         _awaitingBackOffFinishByLocoId.Remove(entry.LocomotiveId);
+                        EnsureNonZeroWaypointSpeed(entry.Locomotive, ordersHelper);
                         if (entry.Waypoints.Count > 0)
                         {
                             SendToFirstWaypoint(entry, ordersHelper);
@@ -474,8 +559,9 @@ namespace WaypointQueue
             BaseLocomotive loco = Traverse.Create(__instance).Field("_locomotive").GetValue<BaseLocomotive>();
             if (alertLevel == Network.Messages.AlertLevel.Error)
             {
-                if (loco != null && message != null && message.EndsWith("Already positioned at waypoint.")
-                    && Shared != null && Shared.TryQueueBackOffForRecouple(loco))
+                if (loco != null && message != null
+                    && (message.EndsWith("Already positioned at waypoint.") || message.EndsWith("Route to waypoint is blocked."))
+                    && Shared != null && Shared.TryQueueBackOffForRecouple(loco, requireCloseRange: message.EndsWith("Route to waypoint is blocked.")))
                 {
                     return false;
                 }
@@ -490,7 +576,7 @@ namespace WaypointQueue
             return true;
         }
 
-        private bool TryQueueBackOffForRecouple(BaseLocomotive loco)
+        private bool TryQueueBackOffForRecouple(BaseLocomotive loco, bool requireCloseRange = false)
         {
             if (loco == null || ModStateManager.Shared == null)
                 return false;
@@ -501,6 +587,9 @@ namespace WaypointQueue
                 return false;
 
             if (loco.EnumerateCoupled().Contains(target))
+                return false;
+
+            if (requireCloseRange && !IsSittingAgainstTargetCar(loco, target, 3.5f))
                 return false;
 
             if (!_backOffAttemptedWpIds.Add(wp.Id))
@@ -819,18 +908,12 @@ namespace WaypointQueue
 
                 if (uncoupleCars)
                 {
+                    // Always use ByDestinationTrack (not a frozen ByCount) so the dropoff adapts
+                    // automatically if cars are added or cut before this delivery step runs.
                     waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
-                    if (plan.CarsAtEnd && plan.DeliverCount > 0)
-                    {
-                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
-                        waypoint.NumberOfCarsToCut = plan.DeliverCount;
-                    }
-                    else
-                    {
-                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
-                        waypoint.UncoupleDestinationId = option.PositionId;
-                        waypoint.CountUncoupledFromNearestToWaypoint = true;
-                    }
+                    waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                    waypoint.UncoupleDestinationId = option.PositionId;
+                    waypoint.CountUncoupledFromNearestToWaypoint = true;
                 }
             }
             else if (uncoupleCars)
@@ -1199,12 +1282,12 @@ namespace WaypointQueue
                 var nearSide = WaypointPoseCycle.NearSideOf(view, waypoint.Location, loco, out _);
                 (currentEnd, currentBody) = poseOption.ToOrderFields(loco, nearSide);
             }
-
-            ConsistEnd currentFront = PosedWaypoint.FrontEnd(loco);
-            if (waypoint.LocomotiveFrontEnd.HasValue && waypoint.LocomotiveFrontEnd.Value != currentFront)
+            else if (waypoint.LocomotiveFrontEnd.HasValue && waypoint.LocomotiveFrontEnd.Value != PosedWaypoint.FrontEnd(loco))
             {
                 currentEnd = PosedWaypoint.Flipped(currentEnd);
             }
+
+            ConsistEnd currentFront = PosedWaypoint.FrontEnd(loco);
 
             if (currentEnd == WaypointEnd.Nearest)
             {
@@ -1591,8 +1674,12 @@ namespace WaypointQueue
                 AutoEngineerOrdersHelper ordersHelper = _autoEngineerService.GetOrdersHelper(state.Locomotive);
                 if (!_autoEngineerService.IsInWaypointMode(ordersHelper))
                 {
-                    int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
+                    int mph = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : GetPreferredSpeedMph(state.LocomotiveId);
                     ordersHelper.SetOrdersValue(AutoEngineerMode.Waypoint, null, maxSpeedMph: mph, null, null);
+                }
+                else
+                {
+                    EnsureNonZeroWaypointSpeed(state.Locomotive, ordersHelper, notify: true);
                 }
                 SendToFirstWaypoint(state, ordersHelper);
                 RestartCoroutine();
@@ -1843,6 +1930,7 @@ namespace WaypointQueue
         public void RetryWaypointError(ManagedWaypoint waypoint)
         {
             if (waypoint == null) return;
+            _backOffAttemptedWpIds.Remove(waypoint.Id);
             waypoint.Errors.Clear();
             waypoint.StatusLabel = "Retrying";
             LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
@@ -2275,30 +2363,42 @@ namespace WaypointQueue
                 }
 
                 bool wantsUncouple = waypoint.HasAnyUncouplingOrders || waypoint.HasAnyPostCouplingCutOrders;
-                if (delivPlan.CoupledToStanding && delivPlan.TargetCar != null)
+                if (delivPlan.DeliverCount == 0)
+                {
+                    // No cars for this destination remain in the consist — clear stale cut/couple orders so we don't fail on arrival
+                    if (waypoint.IsCoupling)
+                    {
+                        waypoint.CoupleToCarId = null;
+                        waypoint.CoupleToCar = null;
+                        waypoint.CoupleToCarEnd = null;
+                    }
+                    if (wantsUncouple)
+                    {
+                        waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.None;
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.None;
+                        string tName = string.IsNullOrEmpty(waypoint.DestinationSearchText) ? waypoint.DeliveryTrackPositionId : waypoint.DestinationSearchText;
+                        global::UI.Common.Toast.Present($"{state.Locomotive.Ident}: no cars left for {tName} — skipping uncouple");
+                    }
+                    orderWaypoint = delivPlan.ResolvedTarget.IsValid ? delivPlan.Order : default;
+                    usedSpecializedPlan = delivPlan.ResolvedTarget.IsValid;
+                }
+                else if (delivPlan.CoupledToStanding && delivPlan.TargetCar != null)
                 {
                     waypoint.CoupleToCarId = delivPlan.TargetCar.id;
                     waypoint.CoupleToCar = delivPlan.TargetCar;
                     waypoint.CoupleToCarEnd = delivPlan.TargetCarEnd;
                     waypoint.ArrivingEnd = delivPlan.Order.ArrivingEnd;
                     waypoint.BodyToward = delivPlan.Order.BodyToward;
+                    waypoint.LocomotiveFrontEnd = PosedWaypoint.FrontEnd(state.Locomotive);
                     waypoint.ConnectAirOnCouple = false;
                     waypoint.ReleaseHandbrakesOnCouple = false;
                     waypoint.SmartDeadEndEntrance = false;
                     if (wantsUncouple)
                     {
                         waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
-                        if (delivPlan.CarsAtEnd && delivPlan.DeliverCount > 0)
-                        {
-                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
-                            waypoint.NumberOfCarsToCut = delivPlan.DeliverCount;
-                        }
-                        else
-                        {
-                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
-                            waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
-                            waypoint.CountUncoupledFromNearestToWaypoint = true;
-                        }
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                        waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
+                        waypoint.CountUncoupledFromNearestToWaypoint = true;
                     }
                     waypoint.StatusLabel = $"Delivering against {delivPlan.TargetCar.Ident}";
                     orderWaypoint = delivPlan.Order;
@@ -2307,22 +2407,23 @@ namespace WaypointQueue
                 }
                 else if (delivPlan.ResolvedTarget.IsValid)
                 {
-                    // Track is clear now — if this delivery was previously planned against standing cars that have since moved, reset to clean far-end delivery
+                    // Track is clear now — reset any prior standing-car coupling and refresh uncoupling direction from the live consist
                     if (waypoint.IsCoupling)
                     {
                         waypoint.CoupleToCarId = null;
                         waypoint.CoupleToCar = null;
                         waypoint.CoupleToCarEnd = null;
                         waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.None;
-                        if (wantsUncouple)
-                        {
-                            waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
-                            waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
-                            waypoint.CountUncoupledFromNearestToWaypoint = delivPlan.IsPosed;
-                        }
+                    }
+                    if (wantsUncouple)
+                    {
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByDestinationTrack;
+                        waypoint.UncoupleDestinationId = waypoint.DeliveryTrackPositionId;
+                        waypoint.CountUncoupledFromNearestToWaypoint = delivPlan.IsPosed;
                     }
                     waypoint.ArrivingEnd = delivPlan.Order.ArrivingEnd;
                     waypoint.BodyToward = delivPlan.Order.BodyToward;
+                    waypoint.LocomotiveFrontEnd = PosedWaypoint.FrontEnd(state.Locomotive);
                     orderWaypoint = delivPlan.Order;
                     usedSpecializedPlan = true;
                 }
@@ -2430,8 +2531,7 @@ namespace WaypointQueue
                     arrivingEndToUse = end;
                     bodyTowardToUse = side;
                 }
-
-                if (waypoint.LocomotiveFrontEnd.HasValue)
+                else if (waypoint.LocomotiveFrontEnd.HasValue)
                 {
                     var currentLocoFrontEnd = PosedWaypoint.FrontEnd(state.Locomotive);
                     if (currentLocoFrontEnd != waypoint.LocomotiveFrontEnd.Value)
@@ -2459,6 +2559,28 @@ namespace WaypointQueue
             waypoint.MarkLocationString = waypoint.LocationString;
             Location orderLocation = Graph.Shared.ResolveLocationString(orderWaypoint.LocationString);
             waypoint.OverwriteLocation(orderLocation);
+
+            EnsureNonZeroWaypointSpeed(state.Locomotive, ordersHelper);
+
+            // If we're told to couple to a car we're ALREADY sitting right against (couplers within 3 m),
+            // proactively back off 6 m first so AE has run-up distance instead of stalling or refusing to move.
+            if (orderWaypoint.WantsCouple
+                && state.Locomotive != null
+                && TrainController.Shared.TryGetCarForId(orderWaypoint.CoupleToCarId, out Car closeTarget)
+                && closeTarget != null
+                && !state.Locomotive.EnumerateCoupled().Contains(closeTarget)
+                && IsSittingAgainstTargetCar(state.Locomotive, closeTarget, 3.0f)
+                && _backOffAttemptedWpIds.Add(waypoint.Id)
+                && SmartSwitchingService.TryPlanBackOff(state.Locomotive, closeTarget, out OrderWaypoint proactiveBackOff))
+            {
+                _awaitingBackOffFinishByLocoId.Add(state.LocomotiveId);
+                waypoint.StatusLabel = $"Backing off to couple {closeTarget.Ident}";
+                HeadlightAutomationService.OnMoving(state.Locomotive);
+                _autoEngineerService.SendToWaypoint(ordersHelper, proactiveBackOff);
+                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+                ModLocator.Loader.Log($"WQP: {state.Locomotive.Ident} already sitting against {closeTarget.Ident}; proactively backing off 6 m to couple");
+                return;
+            }
 
             ModLocator.Loader.Log($"Sending next waypoint for {state.Locomotive?.Ident} to {waypoint.Location}");
             HeadlightAutomationService.OnMoving(state.Locomotive);

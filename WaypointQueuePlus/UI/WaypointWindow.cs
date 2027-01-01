@@ -1065,7 +1065,7 @@ namespace WaypointQueue.UI
                     BuildCoupleFromWaypointField(waypoint, waypointOwnerId, index, isRouteWindow, builder, onWaypointChange);
                 }
 
-                if (!waypoint.IsCoupling && (waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyWaiting)
+                if (!waypoint.IsCoupling && (waypoint.WillSeekNearestCoupling || waypoint.WillSeekSpecificCarCoupling || waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.CurrentlyWaiting)
                 {
                     BuildCoupleBackEndFields(waypoint, builder, onWaypointChange);
                 }
@@ -2610,13 +2610,16 @@ namespace WaypointQueue.UI
 
         private void BuildCoupleBackEndFields(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
-            List<string> cutEndLabels = ["Auto (nearest)", "Same end (where cut)", "Opposite end (far end)"];
-            var cutEndField = builder.AddField("Cut end", builder.AddDropdown(cutEndLabels, (int)waypoint.CoupleBackCutEnd, idx =>
+            if (waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut)
             {
-                waypoint.CoupleBackCutEnd = (ManagedWaypoint.ReconnectCutEnd)idx;
-                onWaypointChange(waypoint);
-            }));
-            AddLabelOnlyTooltip(cutEndField, "Cut end to couple to", "Choose which end of the cut cars to couple to: Auto picks the shortest route, Same end couples where you uncoupled, Opposite end couples to the far end of the cut.");
+                List<string> cutEndLabels = ["Auto (nearest)", "Same end (where cut)", "Opposite end (far end)"];
+                var cutEndField = builder.AddField("Cut end", builder.AddDropdown(cutEndLabels, (int)waypoint.CoupleBackCutEnd, idx =>
+                {
+                    waypoint.CoupleBackCutEnd = (ManagedWaypoint.ReconnectCutEnd)idx;
+                    onWaypointChange(waypoint);
+                }));
+                AddLabelOnlyTooltip(cutEndField, "Cut end to couple to", "Choose which end of the cut cars to couple to: Auto picks the shortest route, Same end couples where you uncoupled, Opposite end couples to the far end of the cut.");
+            }
 
             List<string> trainEndLabels = ["Auto (nearest)", "Front of train", "Rear of train"];
             var trainEndField = builder.AddField("Train end", builder.AddDropdown(trainEndLabels, (int)waypoint.CoupleBackTrainEnd, idx =>
@@ -2624,7 +2627,7 @@ namespace WaypointQueue.UI
                 waypoint.CoupleBackTrainEnd = (ManagedWaypoint.ReconnectTrainEnd)idx;
                 onWaypointChange(waypoint);
             }));
-            AddLabelOnlyTooltip(trainEndField, "Train end to couple with", "Choose which end of this train couples onto the cut cars: Auto picks the shortest route, or force Front or Rear of the locomotive/consist.");
+            AddLabelOnlyTooltip(trainEndField, "Train end to couple with", "Choose which end of this train couples onto the target car: Auto picks the shortest zero-reversal route, or force Front or Rear of the locomotive/consist.");
         }
 
         private void BuildRunAroundSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
@@ -3685,6 +3688,34 @@ namespace WaypointQueue.UI
         {
             if (_uncouplingService == null || waypoint?.Locomotive == null)
                 return;
+
+            // Prefer ConsistForecastService when available because it accounts for arriving orientation,
+            // LocomotiveFrontEnd flips, PoseIndex, and earlier queued cuts/couplings.
+            if (_currentForecast != null && _currentForecast.Results.TryGetValue(waypoint.Id, out ForecastResult fc) && fc != null)
+            {
+                string fcText;
+                if (fc.Problem && !string.IsNullOrEmpty(fc.Note))
+                {
+                    fcText = $"<color=#ff8070>{fc.Note}</color>";
+                }
+                else
+                {
+                    var leavingCars = fc.Before.Where(c => fc.Leaving.Contains(c.Id)).ToList();
+                    if (leavingCars.Count == 0)
+                    {
+                        fcText = "<color=#9a9a9a>No matching cars to cut</color>";
+                    }
+                    else
+                    {
+                        const int maxShow = 4;
+                        string sample = string.Join(", ", leavingCars.Take(maxShow).Select(c => c.Car != null ? c.Car.Ident.ToString() : "car"));
+                        if (leavingCars.Count > maxShow) sample += $", +{leavingCars.Count - maxShow} more";
+                        fcText = $"<color=#a8d8a8>{leavingCars.Count} car{(leavingCars.Count == 1 ? "" : "s")}: {sample}</color>";
+                    }
+                }
+                builder.AddField("Cut preview", builder.AddLabel($"<size=85%>{fcText}</size>"));
+                return;
+            }
 
             var preview = _uncouplingService.PreviewCutCars(waypoint);
             if (preview == null)
