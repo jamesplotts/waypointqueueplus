@@ -116,7 +116,7 @@ namespace WaypointQueue
             if (waypoint.IsCoupling)
                 return "couple with " + CarName(waypoint.CoupleToCar, waypoint.CoupleToCarId);
             if (waypoint.WillSeekSpecificCarCoupling)
-                return "couple with " + CarName(waypoint.CouplingSearchResultCar, null) + DescribeTrainEndOnly(waypoint);
+                return "couple with " + CarName(waypoint.CouplingSearchResultCar, null) + DescribeSpecificCarEnds(waypoint);
             if (waypoint.WillSeekNearestCoupling)
                 return "couple with the nearest car" + DescribeTrainEndOnly(waypoint);
             if (waypoint.WillCoupleBack)
@@ -133,6 +133,24 @@ namespace WaypointQueue
                 return "couple to earlier cut" + DescribeReconnectEnds(waypoint);
             }
             return null;
+        }
+
+        private static string DescribeSpecificCarEnds(ManagedWaypoint waypoint)
+        {
+            List<string> parts = [];
+            if (waypoint.SpecificCarEnd == CoupleCarEndPreference.Opposite)
+                parts.Add("opposite end");
+            else if (waypoint.SpecificCarEnd == CoupleCarEndPreference.FrontEnd)
+                parts.Add("F end");
+            else if (waypoint.SpecificCarEnd == CoupleCarEndPreference.RearEnd)
+                parts.Add("R end");
+
+            if (waypoint.CoupleBackTrainEnd == ReconnectTrainEnd.Front)
+                parts.Add("front");
+            else if (waypoint.CoupleBackTrainEnd == ReconnectTrainEnd.Rear)
+                parts.Add("rear");
+
+            return parts.Count > 0 ? $" ({string.Join(", ", parts)})" : "";
         }
 
         private static string DescribeTrainEndOnly(ManagedWaypoint waypoint)
@@ -163,11 +181,15 @@ namespace WaypointQueue
 
         private static string DescribeUncoupling(ManagedWaypoint waypoint)
         {
+            string verb = waypoint.WillPostCoupleCutDropoff
+                ? "drop off"
+                : (waypoint.WillPostCoupleCutPickup ? "pick up" : "cut");
+
             switch (waypoint.UncouplingMode)
             {
                 case UncoupleMode.ByCount:
                     int n = waypoint.NumberOfCarsToCut;
-                    return $"cut {n} car{(n == 1 ? "" : "s")}";
+                    return $"{verb} {n} car{(n == 1 ? "" : "s")}";
                 case UncoupleMode.KeepCount:
                     int k = Math.Max(0, waypoint.NumberOfCarsToCut);
                     return $"keep {k} car{(k == 1 ? "" : "s")}";
@@ -175,27 +197,29 @@ namespace WaypointQueue
                 case UncoupleMode.ByDestinationIndustry:
                 case UncoupleMode.ByDestinationArea:
                     return waypoint.WillUncoupleByNoDestination
-                        ? "cut cars with no destination"
-                        : "cut cars for " + DestinationName(waypoint);
+                        ? $"{verb} cars with no destination"
+                        : $"{verb} cars for " + DestinationName(waypoint);
                 case UncoupleMode.BySpecificCar:
-                    return "cut at " + CarName(waypoint.UncouplingSearchResultCar, null);
+                    return waypoint.WillPostCoupleCutDropoff || waypoint.WillPostCoupleCutPickup
+                        ? $"{verb} through " + CarName(waypoint.UncouplingSearchResultCar, null)
+                        : "cut at " + CarName(waypoint.UncouplingSearchResultCar, null);
                 case UncoupleMode.AllExceptLocomotives:
-                    return "cut all cars";
+                    return $"{verb} all cars";
                 case UncoupleMode.AllFrontCars:
-                    return "cut all front cars";
+                    return $"{verb} all front cars";
                 case UncoupleMode.AllRearCars:
-                    return "cut all rear cars";
+                    return $"{verb} all rear cars";
                 case UncoupleMode.ByOpsPositionStatus:
                     return waypoint.MatchOpsPositionStatus == OpsPositionStatus.NotSpotted
-                        ? "cut unspotted cars"
-                        : (waypoint.MatchOpsPositionStatus == OpsPositionStatus.None ? "cut unassigned cars" : "cut spotted cars");
+                        ? $"{verb} unspotted cars"
+                        : (waypoint.MatchOpsPositionStatus == OpsPositionStatus.None ? $"{verb} unassigned cars" : $"{verb} spotted cars");
                 case UncoupleMode.ByLoadStatus:
                     return waypoint.MatchLoadStatus switch
                     {
-                        LoadStatusFilter.Loaded => "cut loaded cars",
-                        LoadStatusFilter.Empty => "cut empty cars",
-                        LoadStatusFilter.WaybillCompleted => "cut completed waybills",
-                        _ => "cut cars",
+                        LoadStatusFilter.Loaded => $"{verb} loaded cars",
+                        LoadStatusFilter.Empty => $"{verb} empty cars",
+                        LoadStatusFilter.WaybillCompleted => $"{verb} completed waybills",
+                        _ => $"{verb} cars",
                     };
                 default:
                     return null;
@@ -267,6 +291,43 @@ namespace WaypointQueue
             return car != null ? car.Ident.ToString() : "a car";
         }
 
+        private static string CleanIndustryTrackName(List<IndustryComponent> components)
+        {
+            if (components == null || components.Count == 0)
+                return null;
+
+            // Interchanges host multiple InterchangedIndustryLoader contract components ("<Interchange> to <Customer>")
+            // on the same TrackSpans. Prefer the clean Interchange / Industry display name.
+            Interchange interchange = components.OfType<Interchange>().FirstOrDefault();
+            if (interchange != null)
+            {
+                return !string.IsNullOrEmpty(interchange.Industry?.DisplayName)
+                    ? interchange.Industry.DisplayName
+                    : interchange.DisplayName;
+            }
+
+            IndustryComponent interchangeLoader = components.FirstOrDefault(c =>
+                c?.Industry != null && c.Industry.GetComponentInChildren<Interchange>() != null);
+            if (interchangeLoader != null && !string.IsNullOrEmpty(interchangeLoader.Industry.DisplayName))
+            {
+                return interchangeLoader.Industry.DisplayName;
+            }
+
+            var distinctNames = components
+                .Select(c => c?.DisplayName)
+                .Where(n => !string.IsNullOrEmpty(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctNames.Count > 1)
+            {
+                string indName = components[0]?.Industry?.DisplayName;
+                if (!string.IsNullOrEmpty(indName))
+                    return indName;
+            }
+
+            return distinctNames.FirstOrDefault();
+        }
+
         private static string DestinationName(ManagedWaypoint waypoint)
         {
             string id = waypoint.UncoupleDestinationId;
@@ -276,7 +337,18 @@ namespace WaypointQueue
             switch (waypoint.UncouplingMode)
             {
                 case UncoupleMode.ByDestinationTrack:
-                    return ops.AllIndustryComponents.FirstOrDefault(c => c.Identifier == id)?.DisplayName ?? id;
+                    IndustryComponent comp = ops.AllIndustryComponents.FirstOrDefault(c => c != null && c.Identifier == id);
+                    if (comp != null)
+                    {
+                        if ((comp is Interchange || comp.Industry?.GetComponentInChildren<Interchange>() != null)
+                            && !string.IsNullOrEmpty(comp.Industry?.DisplayName))
+                        {
+                            return comp.Industry.DisplayName;
+                        }
+                        if (!string.IsNullOrEmpty(comp.DisplayName))
+                            return comp.DisplayName;
+                    }
+                    return id;
                 case UncoupleMode.ByDestinationIndustry:
                     return ops.AllIndustries.FirstOrDefault(i => i.identifier == id)?.name ?? id;
                 default:
@@ -296,11 +368,12 @@ namespace WaypointQueue
             string area = waypoint.AreaName ?? string.Empty;
             string place = area;
             Location location = waypoint.Location;
-            IndustryComponent onTrack = OpsController.Shared.AllIndustryComponents
-                .FirstOrDefault(c => c.TrackSpans.Any(span => span.Contains(location)));
-            if (onTrack != null && !string.IsNullOrEmpty(onTrack.DisplayName))
+            List<IndustryComponent> onTrackAll = OpsController.Shared.AllIndustryComponents
+                .Where(c => c != null && c.TrackSpans != null && c.TrackSpans.Any(span => span != null && span.Contains(location)))
+                .ToList();
+            string track = CleanIndustryTrackName(onTrackAll);
+            if (!string.IsNullOrEmpty(track))
             {
-                string track = onTrack.DisplayName;
                 place = string.IsNullOrEmpty(area) || track.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
                     ? track
                     : $"{area} {track}";

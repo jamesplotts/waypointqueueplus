@@ -531,12 +531,24 @@ namespace WaypointQueue.UI
 
                 PlacementPlan placementPlan = PosedWaypoint.Plan(_locomotive, _graph, targetLocation, coupleToCarId, item, item2, list);
                 isPlanned = placementPlan.IsPlanned;
-                _routePlacement = ((isPlanned && placementPlan.FollowsRoute) ? new RoutePlacement?(new RoutePlacement(targetLocation, _poseIndex, placementPlan.Waypoint.Value.RequiredTurns ?? Array.Empty<JunctionTurn>())) : null);
+                bool adjacentCoupleOverride = !isPlanned
+                    && _currentCarInfo.HasValue
+                    && _currentCarInfo.Value.car != null
+                    && !string.IsNullOrEmpty(placementPlan.Message)
+                    && placementPlan.Message.IndexOf("Already positioned at waypoint", StringComparison.OrdinalIgnoreCase) >= 0
+                    && !System.Linq.Enumerable.Contains(_locomotive.EnumerateCoupled(), _currentCarInfo.Value.car);
+                if (adjacentCoupleOverride)
+                {
+                    isPlanned = true;
+                }
+                _routePlacement = ((isPlanned && placementPlan.FollowsRoute && placementPlan.Waypoint.HasValue) ? new RoutePlacement?(new RoutePlacement(targetLocation, _poseIndex, placementPlan.Waypoint.Value.RequiredTurns ?? Array.Empty<JunctionTurn>())) : null);
+                _routeSummary = adjacentCoupleOverride ? "Will back off and couple" : (isPlanned ? null : (string.IsNullOrEmpty(placementPlan.Message) ? "No route." : placementPlan.Message));
             }
             else
             {
                 _routePlacement = new RoutePlacement(targetLocation, _poseIndex, []);
                 isPlanned = true;
+                _routeSummary = null;
             }
 
             if (_poseKnown)
@@ -550,7 +562,6 @@ namespace WaypointQueue.UI
 
             _routeRefused = !isPlanned;
             ApplyFootprintColor();
-            _routeSummary = "No route.";
             UpdatePrompt();
             if (isPlanned)
             {

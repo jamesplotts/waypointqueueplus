@@ -349,6 +349,10 @@ namespace WaypointQueue.Services
                         Place(wp);
                         return;
                     }
+                    if (wp.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.FrontEnd)
+                        coupleEnd = Car.End.F;
+                    else if (wp.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.RearEnd)
+                        coupleEnd = Car.End.R;
                 }
                 else if (wp.WillCoupleBack)
                 {
@@ -403,7 +407,13 @@ namespace WaypointQueue.Services
                     return;
                 }
 
-                if (!TryTake(targetId, coupleEnd, isBackRef ? wp.CoupleBackCutEnd : ManagedWaypoint.ReconnectCutEnd.Auto, out List<ForecastCar> outward, out List<CarSpot> outwardSpots, out bool? cutFront))
+                ManagedWaypoint.ReconnectCutEnd effectiveCutEnd = isBackRef
+                    ? wp.CoupleBackCutEnd
+                    : (wp.WillSeekSpecificCarCoupling && wp.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.Opposite
+                        ? ManagedWaypoint.ReconnectCutEnd.OppositeEnd
+                        : ManagedWaypoint.ReconnectCutEnd.Auto);
+
+                if (!TryTake(targetId, coupleEnd, effectiveCutEnd, out List<ForecastCar> outward, out List<CarSpot> outwardSpots, out bool? cutFront))
                 {
                     result.Problem = true;
                     result.Note = isBackRef ? "The cut cars are no longer available" : $"Can't find {CarName(targetId)}";
@@ -1260,7 +1270,17 @@ namespace WaypointQueue.Services
                 }
                 else if (real.Count == 1)
                 {
-                    end = coupleEnd ?? NearerEnd(target);
+                    if (coupleEnd.HasValue)
+                    {
+                        end = coupleEnd.Value;
+                    }
+                    else
+                    {
+                        Car.End nearer = NearerEnd(target);
+                        end = cutEndPref == ManagedWaypoint.ReconnectCutEnd.OppositeEnd
+                            ? (nearer == Car.End.F ? Car.End.R : Car.End.F)
+                            : nearer;
+                    }
                     ordered = real;
                 }
                 else if (at == 0)

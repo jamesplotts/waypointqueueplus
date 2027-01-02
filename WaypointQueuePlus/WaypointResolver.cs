@@ -1380,6 +1380,17 @@ namespace WaypointQueue
                 wp.CoupleBackTrainEnd,
                 recordedCutEnd))
             {
+                if (!string.IsNullOrEmpty(problem)
+                    && problem.IndexOf("Already positioned at waypoint", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    wp.CurrentlyCouplingBack = true;
+                    wp.CoupleToCarId = targetCar.id;
+                    wp.CoupleToCar = targetCar;
+                    wp.StopAtWaypoint = true;
+                    WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, targetCar, forceEvenIfNotClose: true))
+                        return true;
+                }
                 throw new CouplingException(problem, wp);
             }
 
@@ -1389,6 +1400,8 @@ namespace WaypointQueue
             wp.StopAtWaypoint = true;
             wp.StatusLabel = $"Coupling back to {chosenCar.Ident}";
             WaypointQueueController.Shared.UpdateWaypoint(wp);
+            if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, chosenCar))
+                return true;
             autoEngineerService.SendToWaypoint(ordersHelper, order);
             ModLocator.Loader.Log($"WQP Couple Back: {wp.Locomotive.Ident} heading to couple back to {chosenCar.Ident}");
             return true;

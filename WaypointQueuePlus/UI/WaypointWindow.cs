@@ -998,7 +998,7 @@ namespace WaypointQueue.UI
 
                 if (waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
                 {
-                    BuildCouplingFieldSection(waypoint, builder, onWaypointChange);
+                    BuildCouplingFieldSection(waypoint, builder, onWaypointChange, isRouteWindow);
                 }
 
                 if (showAll && !waypoint.HasAnyCouplingOrders && !waypoint.HasAnyUncouplingOrders && !waypoint.CurrentlyWaiting)
@@ -1072,7 +1072,7 @@ namespace WaypointQueue.UI
 
                 if ((waypoint.WillSeekNearestCoupling || waypoint.WillSeekSpecificCarCoupling || waypoint.WillCoupleBack || waypoint.WillCoupleToWaypointCut) && !waypoint.IsCoupling && !waypoint.CurrentlyWaiting)
                 {
-                    BuildCouplingFieldSection(waypoint, builder, onWaypointChange);
+                    BuildCouplingFieldSection(waypoint, builder, onWaypointChange, isRouteWindow);
                 }
 
                 if (waypoint.HasAnyCouplingOrders && !waypoint.CurrentlyWaiting)
@@ -1184,12 +1184,19 @@ namespace WaypointQueue.UI
                 }
                 else if (canPostCoupleCut)
                 {
-                    row.AddButtonCompact("+ Cut", () =>
+                    row.AddButtonCompact("+ Pickup", () =>
                     {
-                        waypoint.PostCouplingCutMode = (ManagedWaypoint.PostCoupleCutType)ModLocator.Settings.DefaultPostCouplingCutMode;
+                        waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Pickup;
                         waypoint.UncouplingMode = (ManagedWaypoint.UncoupleMode)ModLocator.Settings.DefaultPostCouplingCutUncouplingMode;
                         onWaypointChange(waypoint);
-                    }).Tooltip("Post-coupling cut", "Pick up or drop off a specific cut right after coupling.");
+                    }).Tooltip("Post-coupling pickup", "Pick up a specific number or block of cars from the cut you're coupling to.");
+                    row.Spacer(4f);
+                    row.AddButtonCompact("+ Dropoff", () =>
+                    {
+                        waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
+                        waypoint.UncouplingMode = (ManagedWaypoint.UncoupleMode)ModLocator.Settings.DefaultPostCouplingCutUncouplingMode;
+                        onWaypointChange(waypoint);
+                    }).Tooltip("Post-coupling dropoff", "Drop off cars from your train against the cars you're coupling to.");
                     row.Spacer(4f);
                 }
 
@@ -1518,6 +1525,7 @@ namespace WaypointQueue.UI
             var insertHereAboveRow = new DropdownMenu.RowData("Insert action here above", "Insert an in-place step (cut, wait, run around, etc.) right before this step");
             var adjustWaypointRow = new DropdownMenu.RowData("Adjust waypoint", "");
             var flipEndRow = new DropdownMenu.RowData("Flip arriving end", "Reverse which end of the train leads into this waypoint");
+            var flipCarEndRow = new DropdownMenu.RowData("Flip target car end", "Couple to the opposite end (F/R) of the target car");
             var flipSideRow = new DropdownMenu.RowData("Flip body side", "Extend the train body to the opposite side of this waypoint mark");
             var duplicateWaypointRow = new DropdownMenu.RowData("Duplicate waypoint", "Insert a copy right below this waypoint");
             var removeCouplingRow = new DropdownMenu.RowData("Remove coupling", "");
@@ -1540,6 +1548,10 @@ namespace WaypointQueue.UI
             if (!isRouteWindow && !waypoint.IsTurntableOrder && !waypoint.IsStationOrder && !waypoint.ExecuteInPlace)
             {
                 options.Add(flipEndRow);
+                if (waypoint.IsCoupling)
+                {
+                    options.Add(flipCarEndRow);
+                }
                 options.Add(flipSideRow);
             }
             if (!isRouteWindow)
@@ -1599,6 +1611,11 @@ namespace WaypointQueue.UI
                 if (!isRouteWindow && value == options.IndexOf(flipEndRow))
                 {
                     WaypointQueueController.Shared.FlipWaypointPose(waypoint);
+                }
+
+                if (!isRouteWindow && waypoint.IsCoupling && value == options.IndexOf(flipCarEndRow))
+                {
+                    WaypointQueueController.Shared.FlipCoupleCarEnd(waypoint);
                 }
 
                 if (!isRouteWindow && value == options.IndexOf(flipSideRow))
@@ -1903,14 +1920,15 @@ namespace WaypointQueue.UI
             return builder;
         }
 
-        private UIPanelBuilder BuildCouplingFieldSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
+        private UIPanelBuilder BuildCouplingFieldSection(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange, bool isRouteWindow = false)
         {
             builder.AddField($"Couple to ", builder.HStack(delegate (UIPanelBuilder field)
             {
                 string labelText = "Failed to find car";
                 if (!string.IsNullOrEmpty(waypoint.CoupleToCarId) && waypoint.TryResolveCoupleToCar(out Car coupleToCar))
                 {
-                    labelText = coupleToCar.Ident.ToString();
+                    string endTag = waypoint.CoupleToCarEnd.HasValue ? $" ({waypoint.CoupleToCarEnd.Value})" : "";
+                    labelText = $"{coupleToCar.Ident}{endTag}";
                 }
                 else if (waypoint.CouplingSearchResultCar != null)
                 {
@@ -1934,6 +1952,14 @@ namespace WaypointQueue.UI
                 }
 
                 field.AddLabel(labelText);
+                if (!isRouteWindow && waypoint.IsCoupling)
+                {
+                    field.Spacer(8f);
+                    field.AddButtonCompact("Flip car end", () =>
+                    {
+                        WaypointQueueController.Shared.FlipCoupleCarEnd(waypoint);
+                    }).Tooltip("Flip target car end", "Switch to coupling onto the opposite end (F/R) of this car.");
+                }
             }));
 
             if (waypoint.WillSeekNearestCoupling)
@@ -2642,6 +2668,16 @@ namespace WaypointQueue.UI
                 }));
                 AddLabelOnlyTooltip(cutEndField, "Cut end to couple to", "Choose which end of the cut cars to couple to: Auto picks the shortest route, Same end couples where you uncoupled, Opposite end couples to the far end of the cut.");
             }
+            else if (waypoint.WillSeekSpecificCarCoupling)
+            {
+                List<string> carEndLabels = ["Auto (nearest)", "Opposite (far end)", "Front end (F)", "Rear end (R)"];
+                var carEndField = builder.AddField("Car end", builder.AddDropdown(carEndLabels, (int)waypoint.SpecificCarEnd, idx =>
+                {
+                    waypoint.SpecificCarEnd = (ManagedWaypoint.CoupleCarEndPreference)idx;
+                    onWaypointChange(waypoint);
+                }));
+                AddLabelOnlyTooltip(carEndField, "Target car end to couple to", "Choose which end of the target car to couple onto: Auto picks the nearest open end, Opposite picks the farther open end, or force the car's F or R end.");
+            }
 
             List<string> trainEndLabels = ["Auto (nearest)", "Front of train", "Rear of train"];
             var trainEndField = builder.AddField("Train end", builder.AddDropdown(trainEndLabels, (int)waypoint.CoupleBackTrainEnd, idx =>
@@ -2898,6 +2934,10 @@ namespace WaypointQueue.UI
             }
             field.AddButtonCompact("All", () =>
             {
+                if (waypoint.WillPostCoupleCutPickup)
+                {
+                    waypoint.PostCouplingCutMode = ManagedWaypoint.PostCoupleCutType.Dropoff;
+                }
                 waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllExceptLocomotives;
                 onWaypointChange(waypoint);
             }).Width(30f);
@@ -4190,11 +4230,12 @@ namespace WaypointQueue.UI
             List<WaybillDeliveryOption> options = WaybillDeliveryService.GetDeliveryOptions(loco);
             if (options.Count == 0)
             {
-                Toast.Present($"{loco.Ident} has no current or planned cars with active waybills.");
+                Toast.Present($"{loco.Ident} has no current or planned cars with waybill destinations.");
                 return;
             }
 
             bool anyPlanned = options.Any(o => o.HasPlannedCars);
+            bool anySpotted = options.Any(o => o.HasSpottedCars);
             List<string> labels = options.Select(o => o.DisplayLabel).ToList();
             int selectedIdx = 0;
             bool uncoupleCars = true;
@@ -4215,6 +4256,10 @@ namespace WaypointQueue.UI
                 if (anyPlanned)
                 {
                     hint += " Destinations tagged [planned] come from queued pickups/couplings and will auto-plan against the live consist when reached.";
+                }
+                if (anySpotted)
+                {
+                    hint += " Destinations tagged [re-spot] are already-spotted cars you can re-deliver after switching around them.";
                 }
                 builder.AddLabel($"<size=82%><color=#9a9a9a>{hint}</color></size>");
                 builder.Spacer(12f);

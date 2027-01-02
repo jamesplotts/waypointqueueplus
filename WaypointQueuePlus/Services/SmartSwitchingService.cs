@@ -478,7 +478,8 @@ namespace WaypointQueue.Services
                     || AutoEngineerPlanner.TryPlanRoute(locomotive, trainCars, trainLen, !forward, candidate, view, out _, out _, out _, out _, out _);
             }
 
-            // Pass 1: preserve requested arrivingEnd with a validated clear route
+            // Evaluate each candidate car end in priority order (explicit preferredCarEnd first,
+            // running Pass 1 + Pass 2 on that end before ever falling back to the opposite end).
             foreach (Car.End carEnd in candidateEnds)
             {
                 Location mark;
@@ -536,18 +537,10 @@ namespace WaypointQueue.Services
                     }
                 }
                 catch { }
-            }
 
-            // Pass 2: if the requested arrivingEnd could not route at all (e.g. consist flipped/reordered),
-            // relax arrivingEnd to Nearest or plain unposed coupling on the open coupler mark.
-            foreach (Car.End carEnd in candidateEnds)
-            {
-                Location mark;
-                try { mark = PosedWaypoint.CouplerMark(view, targetCar, carEnd); }
-                catch { continue; }
-
-                BodyToward bodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark));
-
+                // Pass 2 for this carEnd: if the requested arrivingEnd could not route (e.g. consist
+                // flipped/reordered or needs to run around), relax arrivingEnd to Nearest or plain unposed
+                // coupling on THIS end before ever considering the opposite end of the car.
                 if (arrivingEnd != WaypointEnd.Nearest)
                 {
                     try
@@ -803,27 +796,42 @@ namespace WaypointQueue.Services
 
             float length = AutoEngineerPlanner.CalculateTotalLength(cars);
             bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+            float[] backOffDistances = [10f, BackOffMeters, 4f];
 
             foreach (var (endCar, end) in ends)
             {
-                Location loc;
-                try
-                {
-                    loc = end == Car.End.F
-                        ? view.LocationByMoving(endCar.LocationF, BackOffMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true)
-                        : view.LocationByMoving(endCar.LocationR, -BackOffMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Flipped();
-                }
-                catch
-                {
-                    continue;
-                }
+                Location endLoc = end == Car.End.F ? endCar.LocationF : endCar.LocationR;
+                Vector3 endPos = graph.GetPosition(endLoc);
+                float currentDistFromTarget = Vector3.Distance(endPos, targetPos);
 
-                OrderWaypoint candidate = new(Graph.LocationToString(loc), null);
-                if (AutoEngineerPlanner.TryPlanRoute(locomotive, cars, length, forward, candidate, graph, out _, out _, out _, out _, out _)
-                    || AutoEngineerPlanner.TryPlanRoute(locomotive, cars, length, !forward, candidate, graph, out _, out _, out _, out _, out _))
+                foreach (float distMeters in backOffDistances)
                 {
-                    backOffWaypoint = candidate;
-                    return true;
+                    Location loc;
+                    try
+                    {
+                        loc = end == Car.End.F
+                            ? view.LocationByMoving(endCar.LocationF, distMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true)
+                            : view.LocationByMoving(endCar.LocationR, -distMeters, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Flipped();
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    Vector3 candidatePos = graph.GetPosition(loc);
+                    // Must move at least 2 m away from current end AND strictly farther from targetCar
+                    if (Vector3.Distance(candidatePos, endPos) < 2.0f)
+                        continue;
+                    if (Vector3.Distance(candidatePos, targetPos) <= currentDistFromTarget + 1.0f)
+                        continue;
+
+                    OrderWaypoint candidate = new(Graph.LocationToString(loc), null);
+                    if (AutoEngineerPlanner.TryPlanRoute(locomotive, cars, length, forward, candidate, graph, out _, out _, out _, out _, out _)
+                        || AutoEngineerPlanner.TryPlanRoute(locomotive, cars, length, !forward, candidate, graph, out _, out _, out _, out _, out _))
+                    {
+                        backOffWaypoint = candidate;
+                        return true;
+                    }
                 }
             }
             return false;

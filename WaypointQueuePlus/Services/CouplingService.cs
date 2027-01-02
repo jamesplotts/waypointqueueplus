@@ -249,6 +249,8 @@ namespace WaypointQueue.Services
                     wp.LocomotiveFrontEnd = PosedWaypoint.FrontEnd(wp.Locomotive);
                     wp.OverwriteLocation(Graph.Shared.ResolveLocationString(posedOrder.LocationString));
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, targetCar))
+                        return true;
                     ModLocator.Loader.Log($"Sending posed nearby coupling waypoint for {wp.Locomotive.Ident} to {targetCar.Ident} ({chosenEnd}, trainEnd={effectiveTrainEnd})");
                     autoEngineerService.SendToWaypoint(ordersHelper, posedOrder);
                     return true;
@@ -257,6 +259,8 @@ namespace WaypointQueue.Services
                 Location bestLocation = GetCouplerLocation(targetCar, nearestEnd);
                 wp.OverwriteLocation(bestLocation);
                 WaypointQueueController.Shared.UpdateWaypoint(wp);
+                if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, targetCar))
+                    return true;
                 ModLocator.Loader.Log($"Sending target coupling waypoint for {wp.Locomotive.Ident} to {bestLocation} with coupling to {targetCar.Ident}");
                 autoEngineerService.SendToWaypoint(ordersHelper, bestLocation, targetCar.id);
                 return true;
@@ -419,6 +423,8 @@ namespace WaypointQueue.Services
                     wp.LocomotiveFrontEnd = PosedWaypoint.FrontEnd(wp.Locomotive);
                     wp.OverwriteLocation(Graph.Shared.ResolveLocationString(posedOrder.LocationString));
                     WaypointQueueController.Shared.UpdateWaypoint(wp);
+                    if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, bestMatchCar))
+                        return true;
                     ModLocator.Loader.Log($"Sending posed nearby-radius coupling waypoint for {wp.Locomotive.Ident} to {bestMatchCar.Ident} ({chosenEnd}, trainEnd={wp.CoupleBackTrainEnd})");
                     autoEngineerService.SendToWaypoint(ordersHelper, posedOrder);
                     return true;
@@ -429,6 +435,8 @@ namespace WaypointQueue.Services
                 wp.OverwriteLocation(adjustedLocation);
 
                 WaypointQueueController.Shared.UpdateWaypoint(wp);
+                if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(wp, ordersHelper, bestMatchCar))
+                    return true;
 
                 ModLocator.Loader.Log($"Sending nearby coupling waypoint for {wp.Locomotive.Ident} to {adjustedLocation} with coupling to {bestMatchCar.Ident}");
                 autoEngineerService.SendToWaypoint(ordersHelper, adjustedLocation, bestMatchCar.id);
@@ -447,22 +455,54 @@ namespace WaypointQueue.Services
             }
 
             LogicalEnd nearestEnd = carService.ClosestLogicalEndTo(targetCar, waypoint.Locomotive.OpsLocation);
+            LogicalEnd oppositeEnd = carService.GetOppositeEnd(nearestEnd);
 
             Location bestLocation;
             End? preferredEnd = null;
 
-            if (!targetCar[nearestEnd].IsCoupled)
+            if (waypoint.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.FrontEnd
+                || waypoint.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.RearEnd)
+            {
+                End requestedEnd = waypoint.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.FrontEnd ? End.F : End.R;
+                LogicalEnd reqLogical = targetCar.EndToLogical(requestedEnd);
+                if (targetCar[reqLogical].IsCoupled)
+                {
+                    throw new CouplingException($"Requested {requestedEnd} end of {targetCar.Ident} is already coupled for {waypoint.Locomotive.Ident}", waypoint);
+                }
+                bestLocation = GetCouplerLocation(targetCar, reqLogical);
+                preferredEnd = requestedEnd;
+            }
+            else if (waypoint.SpecificCarEnd == ManagedWaypoint.CoupleCarEndPreference.Opposite)
+            {
+                if (!targetCar[oppositeEnd].IsCoupled)
+                {
+                    ModLocator.Loader.Log($"Opposite (farther) end of {targetCar.Ident} selected to couple");
+                    bestLocation = GetCouplerLocation(targetCar, oppositeEnd);
+                    preferredEnd = targetCar.LogicalToEnd(oppositeEnd);
+                }
+                else if (!targetCar[nearestEnd].IsCoupled)
+                {
+                    ModLocator.Loader.Log($"Opposite end of {targetCar.Ident} is coupled; falling back to open nearest end");
+                    bestLocation = GetCouplerLocation(targetCar, nearestEnd);
+                    preferredEnd = targetCar.LogicalToEnd(nearestEnd);
+                }
+                else
+                {
+                    ModLocator.Loader.LogError($"Both ends of {targetCar.Ident} are unavailable to couple");
+                    throw new CouplingException($"Both ends of {targetCar.Ident} are unavailable for {waypoint.Locomotive.Ident} to couple", waypoint);
+                }
+            }
+            else if (!targetCar[nearestEnd].IsCoupled)
             {
                 ModLocator.Loader.Log($"Closest end of {targetCar.Ident} is available to couple");
                 bestLocation = GetCouplerLocation(targetCar, nearestEnd);
                 preferredEnd = targetCar.LogicalToEnd(nearestEnd);
             }
-            else if (!targetCar[carService.GetOppositeEnd(nearestEnd)].IsCoupled)
+            else if (!targetCar[oppositeEnd].IsCoupled)
             {
                 ModLocator.Loader.Log($"Furthest end of {targetCar.Ident} is available to couple");
-                LogicalEnd opp = carService.GetOppositeEnd(nearestEnd);
-                bestLocation = GetCouplerLocation(targetCar, opp);
-                preferredEnd = targetCar.LogicalToEnd(opp);
+                bestLocation = GetCouplerLocation(targetCar, oppositeEnd);
+                preferredEnd = targetCar.LogicalToEnd(oppositeEnd);
             }
             else
             {
@@ -478,9 +518,10 @@ namespace WaypointQueue.Services
                 waypoint.StopAtWaypoint = true;
                 waypoint.CoupleToCar = targetCar;
                 waypoint.CoupleToCarId = targetCar.id;
+                waypoint.CoupleToCarEnd = preferredEnd;
 
-                // Plan a posed couple order respecting CoupleBackTrainEnd (Auto/Front/Rear) so AE
-                // never unnecessarily turns the locomotive around to couple from the opposite end.
+                // Plan a posed couple order respecting SpecificCarEnd & CoupleBackTrainEnd (Auto/Front/Rear) so AE
+                // couples to the chosen end of the car and doesn't unnecessarily turn the locomotive around.
                 if (TryPlanDirectCoupleOrder(waypoint.Locomotive, targetCar, preferredEnd, waypoint.CoupleBackTrainEnd, out OrderWaypoint posedOrder, out End chosenEnd))
                 {
                     waypoint.CoupleToCarEnd = chosenEnd;
@@ -489,6 +530,8 @@ namespace WaypointQueue.Services
                     waypoint.LocomotiveFrontEnd = PosedWaypoint.FrontEnd(waypoint.Locomotive);
                     waypoint.OverwriteLocation(Graph.Shared.ResolveLocationString(posedOrder.LocationString));
                     WaypointQueueController.Shared.UpdateWaypoint(waypoint);
+                    if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(waypoint, ordersHelper, targetCar))
+                        return true;
                     ModLocator.Loader.Log($"Sending posed specific-car coupling waypoint for {waypoint.Locomotive.Ident} to {targetCar.Ident} ({chosenEnd}, trainEnd={waypoint.CoupleBackTrainEnd})");
                     autoEngineerService.SendToWaypoint(ordersHelper, posedOrder);
                     return true;
@@ -496,6 +539,8 @@ namespace WaypointQueue.Services
 
                 waypoint.OverwriteLocation(bestLocation);
                 WaypointQueueController.Shared.UpdateWaypoint(waypoint);
+                if (WaypointQueueController.Shared.TryStartProactiveBackOffForCouple(waypoint, ordersHelper, targetCar))
+                    return true;
                 ModLocator.Loader.Log($"Sending target coupling waypoint for {waypoint.Locomotive.Ident} to {bestLocation} with coupling to {targetCar.Ident}");
                 autoEngineerService.SendToWaypoint(ordersHelper, bestLocation, targetCar.id);
                 return true;

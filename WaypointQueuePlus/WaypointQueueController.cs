@@ -562,9 +562,11 @@ namespace WaypointQueue
             BaseLocomotive loco = Traverse.Create(__instance).Field("_locomotive").GetValue<BaseLocomotive>();
             if (alertLevel == Network.Messages.AlertLevel.Error)
             {
-                if (loco != null && message != null
-                    && (message.EndsWith("Already positioned at waypoint.") || message.EndsWith("Route to waypoint is blocked."))
-                    && Shared != null && Shared.TryQueueBackOffForRecouple(loco, requireCloseRange: message.EndsWith("Route to waypoint is blocked.")))
+                bool isAlreadyPositioned = message != null && message.IndexOf("Already positioned at waypoint", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isRouteBlocked = message != null && message.IndexOf("Route to waypoint is blocked", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (loco != null
+                    && (isAlreadyPositioned || isRouteBlocked)
+                    && Shared != null && Shared.TryQueueBackOffForRecouple(loco, requireCloseRange: isRouteBlocked))
                 {
                     return false;
                 }
@@ -585,20 +587,54 @@ namespace WaypointQueue
                 return false;
 
             LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(loco.id);
-            ManagedWaypoint wp = state?.UnresolvedWaypoint;
+            ManagedWaypoint wp = state?.UnresolvedWaypoint ?? state?.Waypoints?.FirstOrDefault();
             if (wp == null || !wp.IsCoupling || !wp.TryResolveCoupleToCar(out Car target) || target == null)
                 return false;
 
             if (loco.EnumerateCoupled().Contains(target))
                 return false;
 
-            if (requireCloseRange && !IsSittingAgainstTargetCar(loco, target, 3.5f))
+            if (requireCloseRange && !IsSittingAgainstTargetCar(loco, target, 4.5f))
                 return false;
 
             if (!_backOffAttemptedWpIds.Add(wp.Id))
                 return false;
 
             _pendingBackOffRecoupleByLocoId.Add(loco.id);
+            return true;
+        }
+
+        internal bool TryStartProactiveBackOffForCouple(ManagedWaypoint waypoint, AutoEngineerOrdersHelper ordersHelper, Car targetCar, bool forceEvenIfNotClose = false)
+        {
+            if (waypoint == null || targetCar == null || ModStateManager.Shared == null)
+                return false;
+
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            BaseLocomotive loco = state?.Locomotive ?? waypoint.Locomotive;
+            if (loco == null || loco.EnumerateCoupled().Contains(targetCar))
+                return false;
+
+            if (!forceEvenIfNotClose && !IsSittingAgainstTargetCar(loco, targetCar, 4.0f))
+                return false;
+
+            if (_backOffAttemptedWpIds.Contains(waypoint.Id))
+                return false;
+
+            if (!SmartSwitchingService.TryPlanBackOff(loco, targetCar, out OrderWaypoint proactiveBackOff))
+                return false;
+
+            _backOffAttemptedWpIds.Add(waypoint.Id);
+            _awaitingBackOffFinishByLocoId.Add(loco.id);
+            waypoint.StatusLabel = $"Backing off to couple {targetCar.Ident}";
+            EnsureNonZeroWaypointSpeed(loco, ordersHelper);
+            HeadlightAutomationService.OnMoving(loco);
+            if (state != null)
+            {
+                state.UnresolvedWaypoint = waypoint;
+                ModStateManager.Shared.SaveLocoWaypointState(loco.id, state);
+            }
+            _autoEngineerService.SendToWaypoint(ordersHelper, proactiveBackOff);
+            ModLocator.Loader.Log($"WQP: {loco.Ident} already sitting against {targetCar.Ident}; proactively backing off to couple");
             return true;
         }
 
@@ -1274,6 +1310,71 @@ namespace WaypointQueue
             FlipWaypointOrientation(waypoint, flipArrivingEnd: false, flipBodySide: true);
         }
 
+        public void FlipCoupleCarEnd(ManagedWaypoint waypoint)
+        {
+            if (waypoint == null || !waypoint.IsCoupling) return;
+            LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(waypoint.LocomotiveId);
+            BaseLocomotive loco = state?.Locomotive;
+            if (loco == null) return;
+
+            if (!waypoint.TryResolveCoupleToCar(out Car targetCar) || targetCar == null || targetCar.IsInBardo)
+            {
+                global::UI.Common.Toast.Present("Target car is no longer available");
+                return;
+            }
+
+            var view = Graph.Shared.Current;
+            Car.End currentEnd;
+            if (waypoint.CoupleToCarEnd.HasValue)
+            {
+                currentEnd = waypoint.CoupleToCarEnd.Value;
+            }
+            else
+            {
+                Vector3 wpPos = waypoint.Location.GetPosition();
+                float distF = Vector3.Distance(Graph.Shared.GetPosition(PosedWaypoint.CouplerMark(view, targetCar, Car.End.F)), wpPos);
+                float distR = Vector3.Distance(Graph.Shared.GetPosition(PosedWaypoint.CouplerMark(view, targetCar, Car.End.R)), wpPos);
+                currentEnd = distF <= distR ? Car.End.F : Car.End.R;
+            }
+
+            Car.End oppositeEnd = currentEnd == Car.End.F ? Car.End.R : Car.End.F;
+            if (targetCar[targetCar.EndToLogical(oppositeEnd)].IsCoupled)
+            {
+                global::UI.Common.Toast.Present($"Other end ({oppositeEnd}) of {targetCar.Ident} is already coupled");
+                return;
+            }
+
+            _undoService?.RecordSnapshot(state);
+            _backOffAttemptedWpIds.Remove(waypoint.Id);
+
+            Location newMark = PosedWaypoint.CouplerMark(view, targetCar, oppositeEnd);
+            waypoint.CoupleToCarEnd = oppositeEnd;
+            waypoint.PoseIndex = -1;
+            waypoint.MarkLocationString = null;
+            waypoint.OverwriteLocation(newMark);
+            waypoint.BodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(newMark));
+
+            UpdateWaypoint(waypoint);
+            ConsistForecastService.InvalidateCache();
+
+            bool isActive = state.UnresolvedWaypoint != null && state.UnresolvedWaypoint.Id == waypoint.Id;
+            if (isActive && !state.IsPaused)
+            {
+                var helper = _autoEngineerService.GetOrdersHelper(loco);
+                if (_autoEngineerService.IsInWaypointMode(helper))
+                {
+                    SendToFirstWaypoint(state, helper);
+                }
+            }
+
+            if (ModLocator.Loader.WaypointPreviewer != null && ModLocator.Loader.WaypointPreviewer.IsDisplayingPreview(waypoint))
+            {
+                ModLocator.Loader.WaypointPreviewer.ShowWaypointPreview(waypoint);
+            }
+
+            global::UI.Common.Toast.Present($"Coupling to other end of {targetCar.Ident} ({oppositeEnd})");
+        }
+
         private void FlipWaypointOrientation(ManagedWaypoint waypoint, bool flipArrivingEnd, bool flipBodySide)
         {
             if (waypoint == null || waypoint.IsTurntableOrder || waypoint.IsStationOrder) return;
@@ -1282,6 +1383,7 @@ namespace WaypointQueue
             if (loco == null) return;
 
             _undoService?.RecordSnapshot(state);
+            _backOffAttemptedWpIds.Remove(waypoint.Id);
 
             // Restore the original mark location if AE previously shifted LocationString
             if (!string.IsNullOrEmpty(waypoint.MarkLocationString))
@@ -2217,6 +2319,12 @@ namespace WaypointQueue
         public void RerouteCurrentWaypoint(string locoId)
         {
             _pendingRouteOccupancyCheck.Add(locoId);
+            if (ModStateManager.Shared != null)
+            {
+                var st = ModStateManager.Shared.GetLocoWaypointState(locoId);
+                if (st?.UnresolvedWaypoint != null)
+                    _backOffAttemptedWpIds.Remove(st.UnresolvedWaypoint.Id);
+            }
             // Suppress route-requester chatter for a few seconds around a reroute, but
             // keep planning errors (e.g. "Route to waypoint is blocked.") visible after.
             _suppressRouteMessagesUntilByLocoId[locoId] = Time.realtimeSinceStartup + 5f;
@@ -2608,31 +2716,24 @@ namespace WaypointQueue
 
             EnsureNonZeroWaypointSpeed(state.Locomotive, ordersHelper);
 
-            // If we're told to couple to a car we're ALREADY sitting right against (couplers within 3 m),
-            // proactively back off 6 m first so AE has run-up distance instead of stalling or refusing to move.
+            // If we're told to couple to a car we're ALREADY sitting right against (couplers within 4 m),
+            // proactively back off first so AE has run-up distance instead of stalling or refusing to move.
             if (orderWaypoint.WantsCouple
                 && state.Locomotive != null
                 && TrainController.Shared.TryGetCarForId(orderWaypoint.CoupleToCarId, out Car closeTarget)
                 && closeTarget != null
-                && !state.Locomotive.EnumerateCoupled().Contains(closeTarget)
-                && IsSittingAgainstTargetCar(state.Locomotive, closeTarget, 3.0f)
-                && _backOffAttemptedWpIds.Add(waypoint.Id)
-                && SmartSwitchingService.TryPlanBackOff(state.Locomotive, closeTarget, out OrderWaypoint proactiveBackOff))
+                && TryStartProactiveBackOffForCouple(waypoint, ordersHelper, closeTarget))
             {
-                _awaitingBackOffFinishByLocoId.Add(state.LocomotiveId);
-                waypoint.StatusLabel = $"Backing off to couple {closeTarget.Ident}";
-                HeadlightAutomationService.OnMoving(state.Locomotive);
-                _autoEngineerService.SendToWaypoint(ordersHelper, proactiveBackOff);
-                ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
-                ModLocator.Loader.Log($"WQP: {state.Locomotive.Ident} already sitting against {closeTarget.Ident}; proactively backing off 6 m to couple");
                 return;
             }
+
+            // Persist UnresolvedWaypoint BEFORE SendToWaypoint so synchronous AutoEngineerPlanner
+            // route-requester messages (e.g. "Already positioned at waypoint.") immediately see it.
+            ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
 
             ModLocator.Loader.Log($"Sending next waypoint for {state.Locomotive?.Ident} to {waypoint.Location}");
             HeadlightAutomationService.OnMoving(state.Locomotive);
             _autoEngineerService.SendToWaypoint(ordersHelper, orderWaypoint);
-
-            ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
         }
 
         internal void RestartCoroutine()

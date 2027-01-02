@@ -33,7 +33,9 @@ namespace WaypointQueue.Services
         public float DistanceMeters { get; set; }
         public int CarCount { get; set; }
         public int PlannedCarCount { get; set; }
+        public int SpottedCarCount { get; set; }
         public bool HasPlannedCars => PlannedCarCount > 0;
+        public bool HasSpottedCars => SpottedCarCount > 0;
         public bool ReadyAtEnd { get; set; }
         public bool IsDeadEnd { get; set; }
         public bool IsOccupied { get; set; }
@@ -445,7 +447,6 @@ namespace WaypointQueue.Services
             HashSet<Car> ownCars = [.. consist];
             bool MatchesDest(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
                 && c.Waybill.HasValue
-                && !c.Waybill.Value.Completed
                 && c.Waybill.Value.Destination.Identifier == positionId;
 
             List<Car> deliverCars = [.. consist.Where(MatchesDest)];
@@ -670,7 +671,6 @@ namespace WaypointQueue.Services
                     List<Car> consist = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
                     bool MatchesDest(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
                         && c.Waybill.HasValue
-                        && !c.Waybill.Value.Completed
                         && c.Waybill.Value.Destination.Identifier == positionId;
 
                     int total = consist.Count(MatchesDest);
@@ -889,7 +889,6 @@ namespace WaypointQueue.Services
             {
                 if (SmartSwitchingService.IsFreightOrPassengerCar(car)
                     && car.Waybill.HasValue
-                    && !car.Waybill.Value.Completed
                     && !string.IsNullOrEmpty(car.Waybill.Value.Destination.Identifier))
                 {
                     return true;
@@ -910,7 +909,6 @@ namespace WaypointQueue.Services
             var groups = consist
                 .Where(c => SmartSwitchingService.IsFreightOrPassengerCar(c)
                     && c.Waybill.HasValue
-                    && !c.Waybill.Value.Completed
                     && !string.IsNullOrEmpty(c.Waybill.Value.Destination.Identifier))
                 .GroupBy(c => c.Waybill.Value.Destination.Identifier)
                 .ToList();
@@ -950,11 +948,11 @@ namespace WaypointQueue.Services
                 List<Car> groupCars = group.ToList();
                 int count = groupCars.Count;
                 int plannedCount = groupCars.Count(c => !liveCarIds.Contains(c.id));
+                int spottedCount = groupCars.Count(c => c.Waybill.HasValue && c.Waybill.Value.Completed);
 
                 // Check if all cars for this destination sit together at either end of the consist
                 bool matchesPos(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
                     && c.Waybill.HasValue
-                    && !c.Waybill.Value.Completed
                     && c.Waybill.Value.Destination.Identifier == pos.Identifier;
                 bool readyAtEnd = consist.TakeWhile(matchesPos).Count() == count
                     || Enumerable.Reverse(consist).TakeWhile(matchesPos).Count() == count;
@@ -978,10 +976,13 @@ namespace WaypointQueue.Services
                 string plannedTag = plannedCount == 0
                     ? ""
                     : (plannedCount == count ? " [planned]" : $" [+{plannedCount} planned]");
+                string spottedTag = spottedCount == 0
+                    ? ""
+                    : (spottedCount == count ? " [re-spot]" : $" [+{spottedCount} spotted]");
                 string endTag = readyAtEnd ? "" : " [mid-train]";
                 string deadTag = isDeadEnd ? " [dead-end]" : "";
                 string occTag = isOccupied ? " [occupied]" : "";
-                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){plannedTag}{endTag}{deadTag}{occTag}";
+                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){plannedTag}{spottedTag}{endTag}{deadTag}{occTag}";
 
                 options.Add(new WaybillDeliveryOption
                 {
@@ -994,6 +995,7 @@ namespace WaypointQueue.Services
                     DistanceMeters = dist,
                     CarCount = count,
                     PlannedCarCount = plannedCount,
+                    SpottedCarCount = spottedCount,
                     ReadyAtEnd = readyAtEnd,
                     IsDeadEnd = isDeadEnd,
                     IsOccupied = isOccupied,

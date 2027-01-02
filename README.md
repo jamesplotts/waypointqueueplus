@@ -56,6 +56,23 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.12 (2027-01-02)
+- **Choose or flip which end of a target car to couple to:**
+  - Added a **`Flip car end`** button right on the `Couple to <Car> (F/R)` row (and **`Flip target car end`** in the waypoint gear menu) for direct couple waypoints so you can swap between a car's `F` and `R` couplers anytime without waiting or re-clicking.
+  - Added a **`Car end`** selector (**Auto (nearest)**, **Opposite (far end)**, **Front end (F)**, **Rear end (R)**) to **`Then couple → To a specific car`** orders (and wired it into `CouplingService`, `ConsistForecastService`, and `WaypointDescriber`) so you can pre-queue coupling to the exact side of a car before it even arrives at its spot.
+  - Updated `SmartSwitchingService.TryPlanQueuedCoupleOrder` to exhaust both strict and relaxed routing passes on the explicitly chosen car end before ever falling back to the opposite end.
+- **Clean interchange names on waypoints:**
+  - `WaypointDescriber` now detects `Interchange` / `InterchangedIndustryLoader` contract components sharing an interchange's `TrackSpans` and displays the clean interchange name (e.g. `East Whittier Interchange`) instead of the first off-map customer contract (`East Whittier Interchange to Atlantic Aggregates`).
+- **Clearer post-coupling `+ Pickup` / `+ Dropoff` & `All` button behavior:**
+  - Replaced the single ambiguous `+ Cut` quick-action chip on coupling waypoints with explicit **`+ Pickup`** and **`+ Dropoff`** chips.
+  - Clicking **`All`** while in post-coupling **Pickup** mode now automatically switches **After coupling** to **Dropoff** (`All except locomotives`) so clicking `All` leaves all cars instead of doing a no-op pickup-all.
+  - Waypoint descriptions now distinguish `drop off ...` vs `pick up ...` vs `cut ...` in the header summary.
+- **`+ Deliver` now works with already-spotted cars:**
+  - `WaybillDeliveryService` now includes freight/passenger cars whose waybill is `Completed` while still carrying a valid `Destination` (tagging them `[re-spot]` in the Deliver modal) so you can easily re-deliver spotted cars that had to be pulled out to reach other cars on the same track.
+- **Fixed coupling to a car the locomotive is already sitting up against (`"Already positioned at waypoint."`):**
+  - Patched Railroader's `AutoEngineerDestinationPicker` (and WQP's `WaypointPicker`) so clicking an adjacent uncoupled car is no longer blocked at placement time by `"Already positioned at waypoint."` — the hover preview shows `Will back off and couple` and hands the couple order to WQP.
+  - Saved `LocoWaypointState` before `SendToWaypoint`, unified proactive back-off recovery across direct couples, `CouplingService` (`Nearest` / `SpecificCar`), and `WaypointResolver` (`Couple Back`), and improved `SmartSwitchingService.TryPlanBackOff` to test multiple back-off distances (`10 m / 6 m / 4 m`) strictly away from the target car.
+
 ### 0.9.11 (2027-01-02)
 - **`+ Deliver` works with planned (queued) consists:**
   - `WaybillDeliveryService` now reads the locomotive's projected consist from `ConsistForecastService` (including cars planned to be coupled/picked up by earlier waypoints and excluding cars already planned to be dropped off), tagging upcoming deliveries as `[planned]` in the Deliver modal so you can queue pickup + deliver steps in one pass without waiting for coupling to happen.
