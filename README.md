@@ -56,6 +56,12 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.10 (2027-01-01)
+- **Fixed refueling alignment for MU & multi-car trains (e.g. Bryson coal/water):**
+  - Replaced `RefuelService.GetRefuelLocation`'s stretched-consist length-difference formula (which suffered from coupler-slack error, curved-track chord error, a flipped `+0.5 m` sign when straddling the loader, and under-compensating for `AutoEngineerPlanner.IsUnderTrain`'s 1.0 m arrival trigger) with exact **live-delta track-graph positioning** measured directly from the fuel car's live load slot to the loader and stepped outward from the leading outer coupler (`PosedWaypoint.CouplerMark`).
+  - If the fuel car is already aligned within 0.4 m of the loader, refueling begins immediately without an unnecessary move.
+  - Closed-loop retries now perform a direct live-measured nudge on the first two retries instead of backing off 10 m and repeatedly targeting the same short spot; later retries back off gently at 10 mph rather than full 35 mph.
+
 ### 0.9.9 (2027-01-01)
 - **Fixed game camera zooming while scrolling long gear/dropdown menus:**
   - Patched `GameInput.IsMouseOverGameWindow` so scroll-wheel input over open gear popup menus (`DropdownMenu`) or long dropdown lists (`TMP_Dropdown` / `ScrollRect`) that extend outside their parent window no longer zooms the Strategy or Fly camera while scrolling the menu.

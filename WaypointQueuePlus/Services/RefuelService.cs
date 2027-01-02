@@ -3,6 +3,7 @@ using Game.State;
 using HarmonyLib;
 using Helpers;
 using Model;
+using Model.AI.Waypoints;
 using Model.Definition.Data;
 using Model.Ops;
 using Model.Ops.Definition;
@@ -11,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Track;
+using Track.Search;
 using UI.EngineControls;
 using UnityEngine;
 using WaypointQueue.Model;
@@ -361,9 +363,9 @@ namespace WaypointQueue.Services
 
             waypoint.CurrentlyRefueling = true;
 
-            if (waypoint.MaxSpeedAfterRefueling == 0 || ordersHelper.Orders.MaxSpeedMph != waypoint.RefuelingSpeedLimit)
+            if (waypoint.MaxSpeedAfterRefueling == 0 || (ordersHelper.Orders.MaxSpeedMph != waypoint.RefuelingSpeedLimit && ordersHelper.Orders.MaxSpeedMph > 0))
             {
-                waypoint.MaxSpeedAfterRefueling = ordersHelper.Orders.MaxSpeedMph;
+                waypoint.MaxSpeedAfterRefueling = ordersHelper.Orders.MaxSpeedMph > 0 ? ordersHelper.Orders.MaxSpeedMph : 35;
             }
             // Set speed limit to help prevent train from overrunning waypoint
             int speedWhileRefueling = waypoint.RefuelingSpeedLimit;
@@ -375,10 +377,19 @@ namespace WaypointQueue.Services
             OrderLocomotiveToRefuel(locoForRefuel, waypoint, ordersHelper);
         }
 
-        public void OrderLocomotiveToRefuel(BaseLocomotive locoForRefuel, ManagedWaypoint waypoint, AutoEngineerOrdersHelper ordersHelper)
+        public void OrderLocomotiveToRefuel(BaseLocomotive locoForRefuel, ManagedWaypoint waypoint, AutoEngineerOrdersHelper ordersHelper, float extraBiasMeters = 0f)
         {
-            Location locationToMove = GetRefuelLocation(locoForRefuel, waypoint);
+            Location locationToMove = GetRefuelLocation(locoForRefuel, waypoint, extraBiasMeters, out bool alreadyAligned);
             _cachedCarLoadQuantityByFuelCarId.Remove(locoForRefuel.id);
+
+            if (alreadyAligned)
+            {
+                ModLocator.Loader.Log($"WQP Refuel: {locoForRefuel.Ident} is already aligned under {waypoint.RefuelLoadId} loader; starting load in place.");
+                waypoint.StatusLabel = $"Refueling {GetLabelForLoadId(waypoint.RefuelLoadId)}";
+                waypoint.StopAtWaypoint = true;
+                WaypointQueueController.Shared.UpdateWaypoint(waypoint);
+                return;
+            }
 
             ModLocator.Loader.Log($"Sending refueling waypoint for {waypoint.Locomotive.Ident} to {locationToMove} to refuel {locoForRefuel.Ident}");
             waypoint.StatusLabel = $"Moving to refuel {waypoint.RefuelLoadId}";
@@ -386,6 +397,21 @@ namespace WaypointQueue.Services
             waypoint.StopAtWaypoint = true;
             WaypointQueueController.Shared.UpdateWaypoint(waypoint);
             autoEngineerService.SendToWaypoint(ordersHelper, locationToMove);
+        }
+
+        public float GetSlotDistanceToLoaderMeters(BaseLocomotive locoForRefuel, ManagedWaypoint waypoint)
+        {
+            try
+            {
+                Car fuelCar = GetFuelCar(locoForRefuel);
+                if (fuelCar == null) return float.MaxValue;
+                Vector3 slotPos = GetFuelCarLoadSlotPosition(fuelCar, waypoint.RefuelLoadId, out _);
+                return Vector3.Distance(slotPos.ZeroY(), waypoint.RefuelPoint.ZeroY());
+            }
+            catch
+            {
+                return float.MaxValue;
+            }
         }
 
         private List<BaseLocomotive> GetCoupledLocosForRefuel(BaseLocomotive locomotive, string refuelLoadName, Location location)
@@ -403,8 +429,18 @@ namespace WaypointQueue.Services
             return [];
         }
 
-        private Location GetRefuelLocation(BaseLocomotive locomotive, ManagedWaypoint waypoint)
+        private static float TrackOrLinearDistance(Location a, Location b)
         {
+            if (Graph.Shared != null && GraphRouteSearchExtension.TryFindDistance(Graph.Shared, a, b, out float trackDist) && trackDist >= 0f && trackDist < 5000f)
+            {
+                return trackDist;
+            }
+            return Vector3.Distance(a.GetPosition().ZeroY(), b.GetPosition().ZeroY());
+        }
+
+        private Location GetRefuelLocation(BaseLocomotive locomotive, ManagedWaypoint waypoint, float extraBiasMeters, out bool alreadyAligned)
+        {
+            alreadyAligned = false;
             Car fuelCar = GetFuelCar(locomotive);
 
             Vector3 loadSlotPosition = GetFuelCarLoadSlotPosition(fuelCar, waypoint.RefuelLoadId, out float slotMaxCapacity);
@@ -415,6 +451,61 @@ namespace WaypointQueue.Services
                 throw new RefuelException($"Failed to get track graph location from refuel game point {waypoint.RefuelPoint}.", waypoint);
             }
 
+            float straightSlotToLoader = Vector3.Distance(loadSlotPosition.ZeroY(), waypoint.RefuelPoint.ZeroY());
+            if (extraBiasMeters == 0f && straightSlotToLoader <= 0.40f)
+            {
+                alreadyAligned = true;
+                return targetLoaderLocation;
+            }
+
+            // Live-delta track-graph positioning: measure the actual distance from fuelCar's current
+            // load slot to the loader along the track, then step that exact delta outward from the
+            // leading outer coupler of the consist. This avoids stretched-vs-compressed coupler slack
+            // error, curved-track chord error, and the straddling sign bug in length-difference math.
+            try
+            {
+                List<Car> consist = [.. carService.EnumerateCoupled(locomotive, LogicalEnd.A)];
+                if (consist.Count > 0 && Graph.Shared.TryGetLocationFromGamePoint(loadSlotPosition, 10f, out Location currentSlotLocation))
+                {
+                    IGraphView view = Graph.Shared.Current;
+                    float deltaMeters = TrackOrLinearDistance(currentSlotLocation, targetLoaderLocation);
+                    if (deltaMeters < 0.05f) deltaMeters = straightSlotToLoader;
+
+                    // Determine which direction along fuelCar (toward consist End A vs End B) moves closer to targetLoaderLocation
+                    Location fuelEndA = fuelCar.LocationFor(LogicalEnd.A);
+                    Location fuelEndB = fuelCar.LocationFor(LogicalEnd.B);
+                    Location slotFacingA = Vector3.Distance(currentSlotLocation.GetPosition(), fuelEndA.GetPosition()) > 0.25f
+                        ? Graph.Shared.LocationOrientedToward(currentSlotLocation, fuelEndA)
+                        : Graph.Shared.LocationOrientedToward(currentSlotLocation, fuelEndB).Flipped();
+
+                    Location probeA = view.LocationByMoving(slotFacingA, 0.5f, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
+                    Location probeB = view.LocationByMoving(slotFacingA.Flipped(), 0.5f, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true);
+
+                    bool moveTowardEndA = TrackOrLinearDistance(probeA, targetLoaderLocation) <= TrackOrLinearDistance(probeB, targetLoaderLocation);
+
+                    Car leadingCar = moveTowardEndA ? consist[0] : consist[consist.Count - 1];
+                    LogicalEnd leadingEnd = moveTowardEndA ? LogicalEnd.A : LogicalEnd.B;
+                    Location leadingMark = PosedWaypoint.CouplerMark(view, leadingCar, leadingCar.LogicalToEnd(leadingEnd));
+
+                    // AutoEngineerPlanner.IsUnderTrain triggers at < 1.0 m from the train's outer end.
+                    // CouplerMark is already 0.5 m outward from LocationFor(leadingEnd), so stepping
+                    // deltaMeters + 0.35 m outward from CouplerMark (= deltaMeters + 0.85 m from outer end)
+                    // accounts for IsUnderTrain's 1.0 m threshold minus ~0.15 m stopping coast at 5 mph.
+                    float moveOut = Mathf.Max(0.75f, deltaMeters + 0.35f + extraBiasMeters);
+                    Location targetLoc = view.LocationByMoving(leadingMark, moveOut, checkSwitchAgainstMovement: false, stopAtEndOfTrack: true).Clamped();
+                    if (targetLoc.IsValid)
+                    {
+                        ModLocator.Loader.Log($"WQP Refuel live-delta for {locomotive.Ident}: slot->loader={deltaMeters:F2}m (straight={straightSlotToLoader:F2}m), leading={leadingCar.Ident}({leadingEnd}), moveOut={moveOut:F2}m -> {targetLoc}");
+                        return targetLoc;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ModLocator.Loader.LogDebug($"WQP Refuel live-delta fallback: {ex.Message}");
+            }
+
+            // Legacy fallback if live-delta projection failed
             (Location closestTrainEndLocation, Location furthestTrainEndLocation) = carService.GetTrainEndLocations(locomotive, targetLoaderLocation, out _, out _, out _, out _, out _);
 
             LogicalEnd furthestFuelCarEnd = carService.ClosestLogicalEndTo(fuelCar, furthestTrainEndLocation);
@@ -427,10 +518,6 @@ namespace WaypointQueue.Services
 
             float totalTrainLength = CarService.CalculateTotalLength([.. carService.EnumerateCoupled(locomotive)]);
 
-            ModLocator.Loader.LogDebug($"Total train length is {totalTrainLength}");
-            ModLocator.Loader.LogDebug($"distanceFromFurthestEndOfTrainToFuelCarInclusive is {distanceFromFurthestEndOfTrainToFuelCarInclusive}");
-            ModLocator.Loader.LogDebug($"distanceFromClosestFuelCarEndToSlot is {distanceFromClosestFuelCarEndToSlot}");
-
             Location locationToMoveToward = new();
             float distanceToMove = 0;
 
@@ -438,52 +525,31 @@ namespace WaypointQueue.Services
             Vector3 closestTrainEndPosition = closestTrainEndLocation.GetPosition();
             Vector3 furthestTrainEndPosition = furthestTrainEndLocation.GetPosition();
 
-            // Some small locomotives may have a load slot outside the calculated train end positions
             bool slotBeyondFurthestEnd = IsTargetBetween(furthestTrainEndPosition, loadSlotPosition, closestTrainEndPosition, inclusive: true);
             bool slotBeyondClosestEnd = IsTargetBetween(closestTrainEndPosition, loadSlotPosition, furthestTrainEndPosition, inclusive: true);
 
             var clampedSlotPosition = loadSlotPosition;
-            if (slotBeyondClosestEnd)
-            {
-                clampedSlotPosition = closestTrainEndPosition;
-            }
-            else if (slotBeyondFurthestEnd)
-            {
-                clampedSlotPosition = furthestTrainEndPosition;
-            }
+            if (slotBeyondClosestEnd) clampedSlotPosition = closestTrainEndPosition;
+            else if (slotBeyondFurthestEnd) clampedSlotPosition = furthestTrainEndPosition;
 
-            ModLocator.Loader.LogDebug($"Checking if slot is in between loader and closest end");
             if (IsTargetBetween(clampedSlotPosition, targetLoaderPosition, closestTrainEndPosition, inclusive: true))
             {
-                // need to move toward the far end
-                ModLocator.Loader.LogDebug($"{waypoint.RefuelLoadId} slot is between loader and closest end");
                 distanceToMove = distanceFromFurthestEndOfTrainToFuelCarInclusive - distanceFromClosestFuelCarEndToSlot;
                 locationToMoveToward = furthestTrainEndLocation;
             }
 
-            ModLocator.Loader.LogDebug($"Checking if slot is in between loader and furthest end");
             if (IsTargetBetween(clampedSlotPosition, targetLoaderPosition, furthestTrainEndPosition, inclusive: true))
             {
-                // need to move toward the near end
-                ModLocator.Loader.LogDebug($"{waypoint.RefuelLoadId} slot is between loader and furthest end");
                 distanceToMove = totalTrainLength - distanceFromFurthestEndOfTrainToFuelCarInclusive + distanceFromClosestFuelCarEndToSlot;
                 locationToMoveToward = closestTrainEndLocation;
             }
 
-            ModLocator.Loader.LogDebug($"Checking if loader is in between closest end and furthest end");
-            if (IsTargetBetween(targetLoaderPosition, closestTrainEndPosition, furthestTrainEndPosition))
-            {
-                ModLocator.Loader.LogDebug($"{waypoint.RefuelLoadId} loader is between closest end and furthest end");
-                distanceToMove = -distanceToMove;
-            }
-
-            ModLocator.Loader.LogDebug($"distanceToMove is {distanceToMove}");
+            float adjustedMagnitude = distanceToMove + 0.85f + extraBiasMeters;
+            bool isStraddling = IsTargetBetween(targetLoaderPosition, closestTrainEndPosition, furthestTrainEndPosition);
+            float signedMove = isStraddling ? adjustedMagnitude : -adjustedMagnitude;
 
             Location orientedTargetLocation = Graph.Shared.LocationOrientedToward(targetLoaderLocation, locationToMoveToward);
-
-            float adjustedDistanceToMove = distanceToMove + 0.5f;
-
-            Location locationToMove = Graph.Shared.LocationByMoving(orientedTargetLocation, -adjustedDistanceToMove, false, true);
+            Location locationToMove = Graph.Shared.LocationByMoving(orientedTargetLocation, signedMove, false, true);
 
             return locationToMove;
         }

@@ -558,24 +558,31 @@ namespace WaypointQueue
 
         private void HandleRetryRefuel(ManagedWaypoint wp, BaseLocomotive currentRefuelLoco, AutoEngineerOrdersHelper ordersHelper)
         {
-            if (_refuelRetryAttemptsByLocoId.TryGetValue(currentRefuelLoco.id, out int attempts))
-            {
-                _refuelRetryAttemptsByLocoId[currentRefuelLoco.id] = attempts + 1;
-            }
-            else
-            {
-                _refuelRetryAttemptsByLocoId[currentRefuelLoco.id] = 1;
-            }
+            int nextAttempt = _refuelRetryAttemptsByLocoId.TryGetValue(currentRefuelLoco.id, out int attempts)
+                ? attempts + 1
+                : 1;
+            _refuelRetryAttemptsByLocoId[currentRefuelLoco.id] = nextAttempt;
             _timeSpentWaitingForRefuel.Remove(currentRefuelLoco.id);
 
-            int maxSpeed = wp.MaxSpeedAfterRefueling;
-            if (maxSpeed == 0) maxSpeed = 35;
-            ordersHelper.SetOrdersValue(null, null, maxSpeedMph: maxSpeed, null, null);
-
             wp.RefuelLoaderAnimated = false;
-            wp.RepositioningToRetryRefuel = true;
             refuelService.SetCarLoaderSequencerWantsLoading(wp, false);
 
+            // On the first two retries, nudge directly using live slot-to-loader distance
+            // instead of backing off 10 m and repeating the same error.
+            float currentErr = refuelService.GetSlotDistanceToLoaderMeters(currentRefuelLoco, wp);
+            if (nextAttempt <= 2 && currentErr > 0.35f && currentErr <= 6.0f)
+            {
+                ordersHelper.SetOrdersValue(null, null, maxSpeedMph: wp.RefuelingSpeedLimit, null, null);
+                float bias = nextAttempt == 1 ? 0.25f : 0.45f;
+                ModLocator.Loader.Log($"WQP Refuel retry #{nextAttempt} for {currentRefuelLoco.Ident}: direct nudge (err={currentErr:F2}m, bias=+{bias:F2}m)");
+                refuelService.OrderLocomotiveToRefuel(currentRefuelLoco, wp, ordersHelper, extraBiasMeters: bias);
+                return;
+            }
+
+            // Fall back to a gentle back-off + fresh approach on later retries (or if far/jammed)
+            int backOffSpeed = Mathf.Max(wp.RefuelingSpeedLimit, 10);
+            ordersHelper.SetOrdersValue(null, null, maxSpeedMph: backOffSpeed, null, null);
+            wp.RepositioningToRetryRefuel = true;
             refuelService.RepositionToRetryRefueling(wp, currentRefuelLoco, ordersHelper);
             WaypointQueueController.Shared.UpdateWaypoint(wp);
         }
