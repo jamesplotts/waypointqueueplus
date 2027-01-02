@@ -148,6 +148,20 @@ namespace WaypointQueue
                 {
                     return false;
                 }
+
+                // Run-around just finished: pre-run-around steps (arrival, coupling, fueling, cutting)
+                // already ran before TryStartRunAround, so jump straight to post-run-around actions.
+                ApplyTimetableSymbolIfRequested(wp);
+                ApplyMowActionIfRequested(wp);
+                if (wp.WillChangeMaxSpeed)
+                {
+                    ResolveChangeMaxSpeed(wp);
+                }
+                if (wp.StopAtWaypoint && TryBeginWaiting(wp))
+                {
+                    return false;
+                }
+                return true;
             }
 
             ApplyTimetableSymbolIfRequested(wp);
@@ -460,15 +474,15 @@ namespace WaypointQueue
                 return false;
             }
 
-            // Can't check refueling progress if locomotive is still moving
-            if (Mathf.Floor(wp.Locomotive.VelocityMphAbs) > 0)
-            {
-                return false;
-            }
-
             // Check if done refueling
             if (wp.CurrentlyRefueling)
             {
+                // Can't check refueling progress if locomotive is still moving
+                if (Mathf.Floor(wp.Locomotive.VelocityMphAbs) > 0)
+                {
+                    return false;
+                }
+
                 BaseLocomotive currentRefuelLoco = GetNextLocomotiveForRefuel(wp);
                 bool locoIsFull = refuelService.IsLocoFull(currentRefuelLoco, wp.RefuelLoadId, wp.RefuelMaxCapacity, out bool isIncreasing);
                 bool loaderIsEmpty = refuelService.IsLoaderEmpty(wp.RefuelIndustryId, wp.RefuelLoadId);
@@ -1252,6 +1266,11 @@ namespace WaypointQueue
             wp.CurrentlyRunningAround = true;
             wp.StatusLabel = $"Cutting {leaving.Count} car{(leaving.Count == 1 ? "" : "s")} for run-around";
 
+            if (ordersHelper.Orders.Waypoint.HasValue)
+            {
+                ordersHelper.ClearWaypoint();
+            }
+
             uncouplingService.PerformCut(leaving, wp);
             RecordCutCarForWaypoint(wp, cutCar.id);
             WaypointQueueController.Shared.UpdateWaypoint(wp);
@@ -1278,11 +1297,18 @@ namespace WaypointQueue
                     return false;
                 }
 
-                // Successfully coupled to the opposite end! Connect air & release handbrakes.
+                // Successfully coupled to the opposite end! Connect air, release handbrakes,
+                // refresh AE's cached consist immediately, and clear the transient couple order
+                // BEFORE saving the waypoint so HostHandleQueueDidChange never re-sends the old mark.
                 foreach (Car c in coupled)
                 {
                     if (wp.ConnectAirOnCouple) carService.ConnectAir(c);
                     if (wp.ReleaseHandbrakesOnCouple) c.SetHandbrake(false);
+                }
+                carService.UpdateCarsForAE(wp.Locomotive);
+                if (ordersHelper.Orders.Waypoint.HasValue)
+                {
+                    ordersHelper.ClearWaypoint();
                 }
                 wp.CoupleToCarId = null;
                 wp.CoupleToCar = null;
@@ -1871,6 +1897,7 @@ namespace WaypointQueue
                     car.SetHandbrake(false);
                 }
             }
+            carService.UpdateCarsForAE(waypoint.Locomotive);
         }
 
         private void ResolvePostCouplingCut(ManagedWaypoint waypoint)
@@ -1895,6 +1922,19 @@ namespace WaypointQueue
                     Console.Log(message);
                     ModLocator.Loader.Log(message);
                     ModLocator.Loader.Log($"Waypoint was: {waypoint}");
+                    return;
+                }
+            }
+            if (waypoint.WillUncoupleKeepCount)
+            {
+                carsToCut = isPickup
+                    ? uncouplingService.FindPickupOrDropoffByCount(waypoint, carCoupledTo)
+                    : uncouplingService.FindDropoffKeepCount(waypoint, carCoupledTo);
+                if (carsToCut.Count == 0)
+                {
+                    string message = $"Waypoint for {waypoint.Locomotive.Ident} was configured to keep {waypoint.NumberOfCarsToCut} car(s), leaving no cars to cut.";
+                    Console.Log(message);
+                    ModLocator.Loader.Log(message);
                     return;
                 }
             }
@@ -1955,6 +1995,16 @@ namespace WaypointQueue
             if (waypoint.WillUncoupleByCount && waypoint.NumberOfCarsToCut > 0)
             {
                 carsToCut = uncouplingService.FindCutByCount(waypoint);
+            }
+
+            if (waypoint.WillUncoupleKeepCount)
+            {
+                carsToCut = uncouplingService.FindCutKeepCount(waypoint);
+                if (carsToCut.Count == 0)
+                {
+                    ModLocator.Loader.Log($"{waypoint.Locomotive.Ident} keep-count cut ({waypoint.NumberOfCarsToCut}) leaves 0 cars to cut; continuing without uncoupling.");
+                    return;
+                }
             }
 
             if (waypoint.WillUncoupleByDestination && !string.IsNullOrEmpty(waypoint.UncoupleDestinationId))

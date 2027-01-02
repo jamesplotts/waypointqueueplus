@@ -1,4 +1,5 @@
 using Model;
+using Model.AI.Waypoints;
 using Model.Ops;
 using System;
 using System.Collections.Generic;
@@ -21,6 +22,7 @@ namespace WaypointQueue.Services
         public string TrackName { get; set; }
         public string AreaName { get; set; }
         public Car TargetCar { get; set; }
+        public Car.End TargetCarEnd { get; set; }
         public Location TargetLocation { get; set; }
         public float DistanceMeters { get; set; }
         public int ReadyCarCount { get; set; }
@@ -114,12 +116,20 @@ namespace WaypointQueue.Services
 
                 Car endA = cut[0];
                 Car endB = cut[cut.Count - 1];
-                Car targetCar = Vector3.Distance(locoPos, endA.LocationF.GetPosition()) <= Vector3.Distance(locoPos, endB.LocationF.GetPosition())
-                    ? endA
-                    : endB;
+                Car.End openEndA = endA.LogicalToEnd(Car.LogicalEnd.A);
+                Car.End openEndB = endB.LogicalToEnd(Car.LogicalEnd.B);
 
-                Location targetLoc = targetCar.LocationF.Clamped();
-                float dist = Vector3.Distance(locoPos, targetLoc.GetPosition());
+                var view = Graph.Shared.Current;
+                Location markA = PosedWaypoint.CouplerMark(view, endA, openEndA).Clamped();
+                Location markB = PosedWaypoint.CouplerMark(view, endB, openEndB).Clamped();
+
+                bool pickA = Vector3.Distance(locoPos, Graph.Shared.GetPosition(markA))
+                    <= Vector3.Distance(locoPos, Graph.Shared.GetPosition(markB));
+                Car targetCar = pickA ? endA : endB;
+                Car.End targetCarEnd = pickA ? openEndA : openEndB;
+                Location targetLoc = pickA ? markA : markB;
+
+                float dist = Vector3.Distance(locoPos, Graph.Shared.GetPosition(targetLoc));
                 string area = OpsController.Shared.ClosestAreaForGamePosition(targetLoc.GetPosition())?.name ?? "";
                 string trackName = !string.IsNullOrEmpty(comp.DisplayName) ? comp.DisplayName : comp.Identifier;
                 string baseName = string.IsNullOrEmpty(area) || trackName.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
@@ -136,6 +146,7 @@ namespace WaypointQueue.Services
                     TrackName = trackName,
                     AreaName = area,
                     TargetCar = targetCar,
+                    TargetCarEnd = targetCarEnd,
                     TargetLocation = targetLoc,
                     DistanceMeters = dist,
                     ReadyCarCount = readyCars.Count,

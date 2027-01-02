@@ -555,6 +555,20 @@ namespace WaypointQueue.State
                 return;
             }
 
+            // Never treat internal sub-maneuver transitions (run-around, refueling, dynamic couple search, turntable)
+            // as user edits to waypoint #1's target location/car.
+            ManagedWaypoint oldActive = oldState.UnresolvedWaypoint;
+            ManagedWaypoint newActive = newState.UnresolvedWaypoint;
+            if (oldActive.CurrentlyRunningAround || newActive.CurrentlyRunningAround || newActive.HasCompletedRunAround
+                || oldActive.CurrentlyRefueling || newActive.CurrentlyRefueling
+                || oldActive.CurrentlyCouplingNearby || newActive.CurrentlyCouplingNearby
+                || oldActive.CurrentlyCouplingSpecificCar || newActive.CurrentlyCouplingSpecificCar
+                || oldActive.CurrentlyCouplingBack || newActive.CurrentlyCouplingBack
+                || newActive.IsTurntableOrder)
+            {
+                return;
+            }
+
             // When first waypoint was adjusted
             (Location oldOrdersLocation, string oldOrdersCoupleToCarId) = _autoEngineerService.GetCurrentOrderWaypoint(oldState.Locomotive);
 

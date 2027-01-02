@@ -420,7 +420,172 @@ namespace WaypointQueue.Services
             return room;
         }
 
-        // --- Couple planning (Run-Around far end + Couple Back) ---
+        // --- Couple planning (Queued couples, Run-Around far end + Couple Back) ---
+
+        /// <summary>
+        /// Plans a validated coupling OrderWaypoint for a queued coupling step.
+        /// Unlike raw PosedWaypoint.CoupleOrder (which returns an unvalidated PlacementPlan.Waypoint
+        /// with arbitrary switch turns when Plan fails, and only tests Orders.Forward), this resolves
+        /// the car's actual uncoupled end, tests both travel directions and natural clear arrival turns,
+        /// and falls back cleanly before letting AE hit a false "Route to waypoint is blocked."
+        /// </summary>
+        internal static bool TryPlanQueuedCoupleOrder(
+            BaseLocomotive locomotive,
+            Car targetCar,
+            Car.End? preferredCarEnd,
+            Location referenceLocation,
+            WaypointEnd arrivingEnd,
+            out OrderWaypoint order)
+        {
+            order = default;
+            if (locomotive == null || targetCar == null || Graph.Shared == null)
+                return false;
+
+            List<Car.End> candidateEnds = [];
+            if (preferredCarEnd.HasValue && !targetCar[targetCar.EndToLogical(preferredCarEnd.Value)].IsCoupled)
+            {
+                candidateEnds.Add(preferredCarEnd.Value);
+            }
+
+            List<Car.End> otherOpen = [];
+            foreach (Car.End e in new[] { Car.End.F, Car.End.R })
+            {
+                if (!candidateEnds.Contains(e) && !targetCar[targetCar.EndToLogical(e)].IsCoupled)
+                    otherOpen.Add(e);
+            }
+            if (otherOpen.Count > 1 && referenceLocation.IsValid)
+            {
+                Vector3 refPos = Graph.Shared.GetPosition(referenceLocation);
+                otherOpen = otherOpen.OrderBy(e =>
+                {
+                    try { return Vector3.Distance(Graph.Shared.GetPosition(PosedWaypoint.CouplerMark(Graph.Shared.Current, targetCar, e)), refPos); }
+                    catch { return float.MaxValue; }
+                }).ToList();
+            }
+            candidateEnds.AddRange(otherOpen);
+
+            if (candidateEnds.Count == 0)
+                return false;
+
+            var view = Graph.Shared.Current;
+            List<Car> trainCars = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+            float trainLen = AutoEngineerPlanner.CalculateTotalLength(trainCars);
+            bool forward = new AutoEngineerPersistence(locomotive.KeyValueObject).Orders.Forward;
+
+            bool CanPlanEitherDir(OrderWaypoint candidate)
+            {
+                return AutoEngineerPlanner.TryPlanRoute(locomotive, trainCars, trainLen, forward, candidate, view, out _, out _, out _, out _, out _)
+                    || AutoEngineerPlanner.TryPlanRoute(locomotive, trainCars, trainLen, !forward, candidate, view, out _, out _, out _, out _, out _);
+            }
+
+            // Pass 1: preserve requested arrivingEnd with a validated clear route
+            foreach (Car.End carEnd in candidateEnds)
+            {
+                Location mark;
+                try { mark = PosedWaypoint.CouplerMark(view, targetCar, carEnd); }
+                catch { continue; }
+
+                BodyToward bodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark));
+
+                // 1a. Standard PosedWaypoint.Plan (only accept if IsPlanned == true!)
+                try
+                {
+                    PlacementPlan plan = PosedWaypoint.Plan(locomotive, view, mark, targetCar.id, arrivingEnd, bodyToward, null, carEnd);
+                    if (plan.IsPlanned && plan.Waypoint.HasValue)
+                    {
+                        order = plan.Waypoint.Value;
+                        return true;
+                    }
+                }
+                catch { }
+
+                // 1b. Derive natural clear arrival turns in both travel directions, then build posed placement along those turns
+                foreach (bool tryFwd in new[] { forward, !forward })
+                {
+                    try
+                    {
+                        List<JunctionTurn> naturalTurns = [];
+                        OrderWaypoint probe = new(Graph.LocationToString(mark), targetCar.id);
+                        if (!AutoEngineerPlanner.TryPlanRoute(locomotive, trainCars, trainLen, tryFwd, probe, view, out _, out _, out _, out _, out _, null, 0f, naturalTurns))
+                            continue;
+
+                        Location start = WaypointPose.IntoBody(mark, bodyToward);
+                        List<JunctionTurn> pinnedTurns = [];
+                        PlacementResult placement = TrackPlacement.Walk(view, start, trainLen, naturalTurns, null, pinnedTurns);
+                        if (placement.IsComplete)
+                        {
+                            OrderWaypoint posed = PosedWaypoint.FromPlacement(mark, arrivingEnd, bodyToward, placement, pinnedTurns, targetCar.id, carEnd);
+                            if (CanPlanEitherDir(posed))
+                            {
+                                order = posed;
+                                return true;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // 1c. Posed coupler order without over-constrained pinned switch turns
+                try
+                {
+                    OrderWaypoint flexPosed = new(Graph.LocationToString(mark), targetCar.id, arrivingEnd, bodyToward, null, 0f, carEnd);
+                    if (CanPlanEitherDir(flexPosed))
+                    {
+                        order = flexPosed;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            // Pass 2: if the requested arrivingEnd could not route at all (e.g. consist flipped/reordered),
+            // relax arrivingEnd to Nearest or plain unposed coupling on the open coupler mark.
+            foreach (Car.End carEnd in candidateEnds)
+            {
+                Location mark;
+                try { mark = PosedWaypoint.CouplerMark(view, targetCar, carEnd); }
+                catch { continue; }
+
+                BodyToward bodyToward = WaypointPose.ToBodyToward(PosedWaypoint.CouplerBodySide(mark));
+
+                if (arrivingEnd != WaypointEnd.Nearest)
+                {
+                    try
+                    {
+                        OrderWaypoint nearestPosed = new(Graph.LocationToString(mark), targetCar.id, WaypointEnd.Nearest, bodyToward, null, 0f, carEnd);
+                        if (CanPlanEitherDir(nearestPosed))
+                        {
+                            order = nearestPosed;
+                            return true;
+                        }
+                    }
+                    catch { }
+                }
+
+                try
+                {
+                    OrderWaypoint unposed = new(Graph.LocationToString(mark), targetCar.id);
+                    if (CanPlanEitherDir(unposed))
+                    {
+                        order = unposed;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            // Final fallback: open coupler mark unposed so AE reports accurate live status without polluted RequiredTurns
+            try
+            {
+                Location fallbackMark = PosedWaypoint.CouplerMark(view, targetCar, candidateEnds[0]);
+                order = new OrderWaypoint(Graph.LocationToString(fallbackMark), targetCar.id);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         internal static bool TryPlanCoupleToCarEnd(BaseLocomotive locomotive, Car car, Car.End end, ManagedWaypoint.RunAroundSide cutSide, out OrderWaypoint order, out string problem)
         {

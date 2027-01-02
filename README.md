@@ -56,6 +56,23 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.11 (2027-01-02)
+- **`+ Deliver` works with planned (queued) consists:**
+  - `WaybillDeliveryService` now reads the locomotive's projected consist from `ConsistForecastService` (including cars planned to be coupled/picked up by earlier waypoints and excluding cars already planned to be dropped off), tagging upcoming deliveries as `[planned]` in the Deliver modal so you can queue pickup + deliver steps in one pass without waiting for coupling to happen.
+  - When a planned delivery executes after coupling completes, `SendToFirstWaypoint` automatically re-plans live track occupancy, capacity fit, and uncoupling direction against the actual coupled consist.
+- **Added "Keep count" (`Keep X cars`) cutting mode:**
+  - Added a **Keep count** uncoupling mode (and a one-click **`Keep` / `Cut`** toggle button right next to the `-` / `+` car-count buttons on both normal cuts and post-coupling dropoffs), letting you e.g. keep `1` car with the locomotive and cut the other `15` without clicking up to 15.
+  - Supported across live uncoupling, post-coupling dropoffs, consist forecast strip, cut preview, and waypoint descriptions.
+- **Fixed run-around moving the train back to the original waypoint after coupling:**
+  - Cleared the transient run-around coupling order and refreshed AE's cached consist before updating waypoint state, jumped straight to post-run-around steps once the engine couples onto the far end, moved `TryResolveFuelingOrders`'s 0-mph check inside `CurrentlyRefueling` so non-refueling steps don't stall at 1 mph, and guarded `HostHandleQueueDidChange` against treating internal sub-maneuver updates as user waypoint edits.
+- **Fixed false "Route to waypoint is blocked" on queued coupling steps (e.g. picking up L2/L1 after running around L3):**
+  - Refreshed `AutoEngineerPlanner`'s cached consist (`UpdateCarsForAE`) immediately after coupling/run-around and before dispatching each waypoint so newly coupled cars are never treated as blocking obstacles.
+  - Replaced raw `PosedWaypoint.CoupleOrder` dispatch in `SendToFirstWaypoint` with validated coupling planner `SmartSwitchingService.TryPlanQueuedCoupleOrder`, which resolves the target car's actual open coupler end, never forwards a failed `PlacementPlan` carrying blocked switch turns, and tests both travel directions and clear natural arrival turns.
+  - Fixed `WaybillPickupService` (`+ Pickup`) to target the actual uncoupled outer coupler end (`PosedWaypoint.CouplerMark` + `CoupleToCarEnd`) instead of always using `targetCar.LocationF`.
+- **Fixed spurious `[STUCK]` badge when starting a train:**
+  - Cleared watchdog tracking whenever a queue is paused, resumed/started, in Manual mode, Conductor-driven, skipped, or dispatched to a new waypoint so stale stopped timers from before pausing never immediately fire `[STUCK]` on start.
+  - Added a 12-real-second grace period alongside the game-minute threshold (preventing false triggers at high time acceleration while brakes release) and triggered `WaypointWindow.RebuildIfVisible()` inside `StuckWatchdogService.ClearLoco` so `[STUCK]` disappears from the window header immediately once the train moves.
+
 ### 0.9.10 (2027-01-01)
 - **Fixed refueling alignment for MU & multi-car trains (e.g. Bryson coal/water):**
   - Replaced `RefuelService.GetRefuelLocation`'s stretched-consist length-difference formula (which suffered from coupler-slack error, curved-track chord error, a flipped `+0.5 m` sign when straddling the loader, and under-compensating for `AutoEngineerPlanner.IsUnderTrain`'s 1.0 m arrival trigger) with exact **live-delta track-graph positioning** measured directly from the fuel car's live load slot to the loader and stepped outward from the leading outer coupler (`PosedWaypoint.CouplerMark`).

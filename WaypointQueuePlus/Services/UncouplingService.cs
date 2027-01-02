@@ -24,6 +24,34 @@ namespace WaypointQueue
             return carsToCut;
         }
 
+        public List<Car> FindCutKeepCount(ManagedWaypoint wp)
+        {
+            List<Car> consistFromEnd = GetConsistForCutFromEnd(wp);
+            List<Car> sideCars = [.. consistFromEnd.TakeWhile(c => !carService.IsCarLocomotiveType(c))];
+            int keep = Mathf.Max(0, wp.NumberOfCarsToCut);
+            int toCut = sideCars.Count - keep;
+            if (toCut <= 0)
+            {
+                return [];
+            }
+            return [.. sideCars.Take(toCut)];
+        }
+
+        public List<Car> FindDropoffKeepCount(ManagedWaypoint wp, Car carCoupledTo)
+        {
+            List<Car> carsAvailableForDropoff = GetCarsAvailableForDropoff(wp, carCoupledTo, out List<Car> consistFromFarEnd);
+            List<Car> sideCars = [.. carsAvailableForDropoff.TakeWhile(c => !carService.IsCarLocomotiveType(c))];
+            int keep = Mathf.Max(0, wp.NumberOfCarsToCut);
+            int toDrop = sideCars.Count - keep;
+            if (toDrop <= 0)
+            {
+                return [];
+            }
+            Car lastCar = sideCars[toDrop - 1];
+            int idx = consistFromFarEnd.FindIndex(c => c.id == lastCar.id);
+            return idx >= 0 ? consistFromFarEnd.GetRange(0, idx + 1) : [];
+        }
+
         public List<Car> FindPickupOrDropoffByCount(ManagedWaypoint wp, Car carCoupledTo)
         {
             List<Car> carsToCut = [];
@@ -353,6 +381,8 @@ namespace WaypointQueue
                 List<Car> cars = null;
                 if (wp.WillUncoupleByCount && wp.NumberOfCarsToCut > 0)
                     cars = FindCutByCount(wp);
+                else if (wp.WillUncoupleKeepCount)
+                    cars = FindCutKeepCount(wp);
                 else if (wp.WillUncoupleByDestination && !string.IsNullOrEmpty(wp.UncoupleDestinationId))
                     cars = FindCutByDestination(wp);
                 else if (wp.WillUncoupleBySpecificCar && wp.UncouplingSearchResultCar != null)

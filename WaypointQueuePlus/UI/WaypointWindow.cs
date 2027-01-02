@@ -1015,7 +1015,7 @@ namespace WaypointQueue.UI
                     BuildUncouplingModeField(waypoint, builder, onWaypointChange);
                 }
 
-                if (!waypoint.HasAnyCouplingOrders && waypoint.WillUncoupleByCount)
+                if (!waypoint.HasAnyCouplingOrders && (waypoint.WillUncoupleByCount || waypoint.WillUncoupleKeepCount))
                 {
                     BuildUncoupleByCountField(waypoint, builder, onWaypointChange);
                 }
@@ -1963,6 +1963,8 @@ namespace WaypointQueue.UI
 
                 By count - Choose a number of cars to uncouple and which direction to count cars from.
 
+                Keep count - Choose how many cars to keep with the locomotive and cut the rest from that end.
+
                 By area destination - Choose an area to uncouple a block of cars with destinations for that area.
 
                 By industry destination - Choose an industry to uncouple a block of cars with destinations for that industry.
@@ -2009,6 +2011,8 @@ namespace WaypointQueue.UI
                 None - No cars will be dropped off.
                 
                 By count - Choose a number of cars to dropoff.
+
+                Keep count - Choose how many cars to keep with the locomotive and drop off the rest.
                 
                 By area destination - Choose an area to dropoff a block of cars with destinations for that area.
                 
@@ -2028,6 +2032,15 @@ namespace WaypointQueue.UI
             {
                 (ManagedWaypoint.UncoupleMode.None, "None" ),
                 (ManagedWaypoint.UncoupleMode.ByCount, "By count" ),
+            };
+
+            if (!waypoint.WillPostCoupleCutPickup)
+            {
+                uncoupleModeDropdownOrder.Add((ManagedWaypoint.UncoupleMode.KeepCount, "Keep count"));
+            }
+
+            uncoupleModeDropdownOrder.AddRange(
+            [
                 (ManagedWaypoint.UncoupleMode.ByDestinationArea, "By area destination" ),
                 (ManagedWaypoint.UncoupleMode.ByDestinationIndustry, "By industry destination" ),
                 (ManagedWaypoint.UncoupleMode.ByDestinationTrack, "By track destination" ),
@@ -2035,7 +2048,7 @@ namespace WaypointQueue.UI
                 (ManagedWaypoint.UncoupleMode.ByOpsPositionStatus, "By waybill status" ),
                 (ManagedWaypoint.UncoupleMode.ByLoadStatus, "By load status" ),
                 (ManagedWaypoint.UncoupleMode.AllExceptLocomotives, "All except locomotives" )
-            };
+            ]);
 
             if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff)
             {
@@ -2050,7 +2063,12 @@ namespace WaypointQueue.UI
             if (currentSelected < 0) currentSelected = 0;
             var uncouplingModeField = builder.AddField(label, builder.AddDropdown(uncoupleModeLabels, currentSelected, (int value) =>
                 {
-                    waypoint.UncouplingMode = uncoupleModeValues[value];
+                    var newMode = uncoupleModeValues[value];
+                    waypoint.UncouplingMode = newMode;
+                    if (newMode == ManagedWaypoint.UncoupleMode.KeepCount && waypoint.NumberOfCarsToCut <= 0)
+                    {
+                        waypoint.NumberOfCarsToCut = 1;
+                    }
                     _opsDestinationOptionsByWaypointId.Remove(waypoint.Id);
                     onWaypointChange(waypoint);
                 }));
@@ -2062,15 +2080,19 @@ namespace WaypointQueue.UI
 
         private UIPanelBuilder BuildUncoupleByCountField(ManagedWaypoint waypoint, UIPanelBuilder builder, Action<ManagedWaypoint> onWaypointChange)
         {
+            string countFieldLabel = waypoint.WillUncoupleKeepCount
+                ? "Cars to keep"
+                : (waypoint.WillPostCoupleCutPickup ? "Cars to pickup" : (waypoint.WillPostCoupleCutDropoff ? "Cars to dropoff" : "Cars to cut"));
+
             builder.HStack(delegate (UIPanelBuilder builder)
             {
-                builder.AddField("Cars to cut", builder.HStack(delegate (UIPanelBuilder field)
+                builder.AddField(countFieldLabel, builder.HStack(delegate (UIPanelBuilder field)
                 {
                     AddCarCutButtons(waypoint, field, onWaypointChange, null);
                 }));
             });
 
-            if (waypoint.NumberOfCarsToCut > 0)
+            if (waypoint.WillUncoupleKeepCount || waypoint.NumberOfCarsToCut > 0)
             {
                 // Pickup and dropoff already have an implicit direction
                 if (!waypoint.WillPostCoupleCutDropoff && !waypoint.WillPostCoupleCutPickup)
@@ -2095,7 +2117,7 @@ namespace WaypointQueue.UI
                 {
                     AddLeaveAirBottledToggle(waypoint, row, onWaypointChange);
 
-                    if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff)
+                    if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff && !waypoint.WillUncoupleKeepCount)
                     {
                         BuildMakeUncoupledCarsActiveField(waypoint, row, onWaypointChange);
                     }
@@ -2446,7 +2468,7 @@ namespace WaypointQueue.UI
 
             BuildUncouplingModeField(waypoint, builder, onWaypointChange);
 
-            if (waypoint.WillUncoupleByCount)
+            if (waypoint.WillUncoupleByCount || waypoint.WillUncoupleKeepCount)
             {
                 BuildUncoupleByCountField(waypoint, builder, onWaypointChange);
             }
@@ -2841,7 +2863,7 @@ namespace WaypointQueue.UI
         {
             field.AddLabel($"{prefix}{waypoint.NumberOfCarsToCut}")
                             .TextWrap(TextOverflowModes.Overflow, TextWrappingModes.NoWrap)
-                            .Width(54f);
+                            .Width(string.IsNullOrEmpty(prefix) ? 36f : 54f);
             field.AddButtonCompact("-", delegate
             {
                 int result = Mathf.Max(waypoint.NumberOfCarsToCut - GetOffsetAmount(), 0);
@@ -2853,23 +2875,44 @@ namespace WaypointQueue.UI
                 waypoint.NumberOfCarsToCut += GetOffsetAmount();
                 onWaypointChange(waypoint);
             }).Width(24f);
+            if (!waypoint.WillPostCoupleCutPickup)
+            {
+                if (waypoint.WillUncoupleKeepCount)
+                {
+                    field.AddButtonCompact("Cut", () =>
+                    {
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.ByCount;
+                        onWaypointChange(waypoint);
+                    }).Width(34f).Tooltip("Switch to Cut X", "Switch from keeping X cars to cutting X cars from that end.");
+                }
+                else
+                {
+                    field.AddButtonCompact("Keep", () =>
+                    {
+                        waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.KeepCount;
+                        if (waypoint.NumberOfCarsToCut <= 0)
+                            waypoint.NumberOfCarsToCut = 1;
+                        onWaypointChange(waypoint);
+                    }).Width(40f).Tooltip("Switch to Keep X", "Keep this many cars with the locomotive and cut the rest from that end.");
+                }
+            }
             field.AddButtonCompact("All", () =>
             {
                 waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllExceptLocomotives;
                 onWaypointChange(waypoint);
-            }).Width(32f);
+            }).Width(30f);
             if (!waypoint.WillPostCoupleCutPickup && !waypoint.WillPostCoupleCutDropoff)
             {
                 field.AddButtonCompact("Front", () =>
                 {
                     waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllFrontCars;
                     onWaypointChange(waypoint);
-                }).Width(44f);
+                }).Width(42f);
                 field.AddButtonCompact("Rear", () =>
                 {
                     waypoint.UncouplingMode = ManagedWaypoint.UncoupleMode.AllRearCars;
                     onWaypointChange(waypoint);
-                }).Width(40f);
+                }).Width(38f);
             }
         }
 
@@ -4147,10 +4190,11 @@ namespace WaypointQueue.UI
             List<WaybillDeliveryOption> options = WaybillDeliveryService.GetDeliveryOptions(loco);
             if (options.Count == 0)
             {
-                Toast.Present($"{loco.Ident} has no cars with active waybills.");
+                Toast.Present($"{loco.Ident} has no current or planned cars with active waybills.");
                 return;
             }
 
+            bool anyPlanned = options.Any(o => o.HasPlannedCars);
             List<string> labels = options.Select(o => o.DisplayLabel).ToList();
             int selectedIdx = 0;
             bool uncoupleCars = true;
@@ -4167,7 +4211,12 @@ namespace WaypointQueue.UI
 
                 builder.AddField("Destination", builder.AddDropdown(labels, selectedIdx, i => selectedIdx = i));
                 builder.AddField("Uncouple cars", builder.AddToggle(() => uncoupleCars, val => uncoupleCars = val));
-                builder.AddLabel("<size=82%><color=#9a9a9a>Targets the far end of empty tracks, couples & drops off cleanly against standing cars on occupied tracks, and pauses with a warning if the track doesn't have enough room to spot your cars. Sorted nearest first.</color></size>");
+                string hint = "Targets the far end of empty tracks, couples & drops off cleanly against standing cars on occupied tracks, and pauses with a warning if the track doesn't have enough room to spot your cars. Sorted nearest first.";
+                if (anyPlanned)
+                {
+                    hint += " Destinations tagged [planned] come from queued pickups/couplings and will auto-plan against the live consist when reached.";
+                }
+                builder.AddLabel($"<size=82%><color=#9a9a9a>{hint}</color></size>");
                 builder.Spacer(12f);
 
                 builder.AlertButtons(btns =>

@@ -519,6 +519,18 @@ namespace WaypointQueue.Services
                     if (wp.NumberOfCarsToCut <= 0) return;
                     dropOwn = ownSide.Take(wp.NumberOfCarsToCut).ToList();
                 }
+                else if (wp.WillUncoupleKeepCount)
+                {
+                    List<ForecastCar> sideCars = ownSide.TakeWhile(c => c.IsCar).ToList();
+                    int keep = Math.Max(0, wp.NumberOfCarsToCut);
+                    int toDrop = sideCars.Count - keep;
+                    if (toDrop <= 0)
+                    {
+                        result.Note = $"Keeping {Cars(keep)} (only {sideCars.Count} on that side — nothing dropped)";
+                        return;
+                    }
+                    dropOwn = sideCars.Take(toDrop).ToList();
+                }
                 else if (wp.WillUncoupleAllExceptLocomotives || wp.WillUncoupleAllFrontCars || wp.WillUncoupleAllRearCars)
                 {
                     dropOwn = ownSide.TakeWhile(c => c.IsCar).ToList();
@@ -581,6 +593,26 @@ namespace WaypointQueue.Services
                         selected = ordered.Take(wp.NumberOfCarsToCut).ToList();
                         break;
 
+                    case ManagedWaypoint.UncoupleMode.KeepCount:
+                        {
+                            List<ForecastCar> sideCars = ordered.TakeWhile(c => c.IsCar).ToList();
+                            if (sideCars.Count == 0)
+                            {
+                                result.Problem = true;
+                                result.Note = "Cut starts at the locomotive end — switch Count cars from";
+                                return;
+                            }
+                            int keep = Math.Max(0, wp.NumberOfCarsToCut);
+                            int toCut = sideCars.Count - keep;
+                            if (toCut <= 0)
+                            {
+                                result.Note = $"Keeping {Cars(keep)} (only {sideCars.Count} on that side — nothing cut)";
+                                return;
+                            }
+                            selected = sideCars.Take(toCut).ToList();
+                            break;
+                        }
+
                     case ManagedWaypoint.UncoupleMode.AllExceptLocomotives:
                         selected = Train.Where(c => c.IsCar).ToList();
                         break;
@@ -622,6 +654,19 @@ namespace WaypointQueue.Services
                     case ManagedWaypoint.UncoupleMode.ByOpsPositionStatus:
                     case ManagedWaypoint.UncoupleMode.ByLoadStatus:
                         selected = MatchBlock(ordered, wp, isPostCouple: false);
+                        if (!string.IsNullOrEmpty(wp.DeliveryTrackPositionId)
+                            && !wp.ExcludeMatchingCarsFromCut
+                            && !wp.TakeUncoupledCarsAsActiveCut
+                            && (selected.Count == 0 || selected.Any(c => !c.IsCar)))
+                        {
+                            List<ForecastCar> reversed = Enumerable.Reverse(ordered).ToList();
+                            List<ForecastCar> alt = MatchBlock(reversed, wp, isPostCouple: false);
+                            if (alt.Count > 0 && alt.All(c => c.IsCar))
+                            {
+                                selected = alt;
+                                cutFromFront = !cutFromFront;
+                            }
+                        }
                         break;
                 }
 
@@ -629,7 +674,8 @@ namespace WaypointQueue.Services
                 if (wp.TakeUncoupledCarsAsActiveCut
                     && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllExceptLocomotives
                     && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllFrontCars
-                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllRearCars)
+                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.AllRearCars
+                    && wp.UncouplingMode != ManagedWaypoint.UncoupleMode.KeepCount)
                 {
                     HashSet<string> activeIds = [.. selected.Select(c => c.Id)];
                     leaving = Train.Where(c => !activeIds.Contains(c.Id)).ToList();

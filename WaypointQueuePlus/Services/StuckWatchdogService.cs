@@ -16,12 +16,15 @@ namespace WaypointQueue.Services
     {
         private sealed class TrackedLoco
         {
+            public string WaypointId;
             public double StoppedSinceGameSeconds;
+            public float StoppedSinceRealSeconds;
             public bool Flagged;
             public string Reason;
         }
 
         private const string StuckNoticeKey = "wpq-stuck";
+        private const float MinRealSecondsBeforeStuck = 12f;
         private readonly Dictionary<string, TrackedLoco> _tracked = [];
 
         public bool IsStuck(string locoId) => !string.IsNullOrEmpty(locoId) && _tracked.TryGetValue(locoId, out var t) && t.Flagged;
@@ -35,11 +38,16 @@ namespace WaypointQueue.Services
         public void ClearLoco(BaseLocomotive loco)
         {
             if (loco == null) return;
-            if (_tracked.TryGetValue(loco.id, out var t) && t.Flagged)
+            bool wasFlagged = _tracked.TryGetValue(loco.id, out var t) && t.Flagged;
+            if (wasFlagged)
             {
                 try { loco.PostNotice(StuckNoticeKey, string.Empty); } catch { }
             }
             _tracked.Remove(loco.id);
+            if (wasFlagged)
+            {
+                UI.WaypointWindow.Shared?.RebuildIfVisible();
+            }
         }
 
         public void ClearAll()
@@ -62,6 +70,7 @@ namespace WaypointQueue.Services
             bool shouldMonitor = !state.IsPaused
                 && wp != null
                 && !wp.CurrentlyWaiting
+                && !wp.CurrentlyWaitingBeforeCutting
                 && !wp.CurrentlyRefueling
                 && !wp.IsTurntableOrder
                 && !wp.Errors.Exists(_ => true)
@@ -73,16 +82,36 @@ namespace WaypointQueue.Services
                 return;
             }
 
+            if (Time.timeScale <= 0f)
+                return;
+
             double nowGame = TimeWeather.Now.TotalSeconds;
-            if (!_tracked.TryGetValue(loco.id, out var entry))
+            float nowReal = Time.unscaledTime;
+            if (!_tracked.TryGetValue(loco.id, out var entry) || entry.WaypointId != wp.Id)
             {
-                entry = new TrackedLoco { StoppedSinceGameSeconds = nowGame };
+                bool wasFlagged = entry != null && entry.Flagged;
+                if (wasFlagged)
+                {
+                    try { loco.PostNotice(StuckNoticeKey, string.Empty); } catch { }
+                }
+                entry = new TrackedLoco
+                {
+                    WaypointId = wp.Id,
+                    StoppedSinceGameSeconds = nowGame,
+                    StoppedSinceRealSeconds = nowReal
+                };
                 _tracked[loco.id] = entry;
+                if (wasFlagged)
+                {
+                    UI.WaypointWindow.Shared?.RebuildIfVisible();
+                }
                 return;
             }
 
             double thresholdSeconds = Mathf.Max(2, ModLocator.Settings.StuckTrainMinutes) * 60.0;
             if (nowGame - entry.StoppedSinceGameSeconds < thresholdSeconds)
+                return;
+            if (nowReal - entry.StoppedSinceRealSeconds < MinRealSecondsBeforeStuck)
                 return;
 
             string reason = ReadPlannerReason(loco, hasActiveAeOrder);

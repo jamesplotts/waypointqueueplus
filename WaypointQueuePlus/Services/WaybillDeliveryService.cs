@@ -32,6 +32,8 @@ namespace WaypointQueue.Services
         public Location TargetLocation { get; set; }
         public float DistanceMeters { get; set; }
         public int CarCount { get; set; }
+        public int PlannedCarCount { get; set; }
+        public bool HasPlannedCars => PlannedCarCount > 0;
         public bool ReadyAtEnd { get; set; }
         public bool IsDeadEnd { get; set; }
         public bool IsOccupied { get; set; }
@@ -856,10 +858,34 @@ namespace WaypointQueue.Services
             return PlanDeliveryOrderOnSpans(locomotive, option.PositionId, option.Spans, option.TargetLocation, out resolvedTarget, out isPosed);
         }
 
+        /// <summary>
+        /// Returns the locomotive's projected consist (after all earlier queued pickups/couplings/cuts)
+        /// when available, otherwise its current live consist. Also outputs the set of currently coupled
+        /// car IDs so callers can tell which cars are already on the train vs planned to be picked up.
+        /// </summary>
+        private static List<Car> GetEffectiveConsistForDelivery(BaseLocomotive locomotive, out HashSet<string> liveCarIds)
+        {
+            liveCarIds = [];
+            if (locomotive == null) return [];
+
+            List<Car> live = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+            foreach (Car c in live)
+            {
+                if (c != null) liveCarIds.Add(c.id);
+            }
+
+            List<Car> projected = ConsistForecastService.GetProjectedConsist(locomotive);
+            if (projected != null && projected.Count > 0)
+            {
+                return projected;
+            }
+            return live;
+        }
+
         internal static bool HasActiveWaybills(BaseLocomotive locomotive)
         {
             if (locomotive == null) return false;
-            foreach (Car car in locomotive.EnumerateCoupled())
+            foreach (Car car in GetEffectiveConsistForDelivery(locomotive, out _))
             {
                 if (SmartSwitchingService.IsFreightOrPassengerCar(car)
                     && car.Waybill.HasValue
@@ -878,7 +904,7 @@ namespace WaypointQueue.Services
             if (locomotive == null || OpsController.Shared == null || Graph.Shared == null)
                 return options;
 
-            List<Car> consist = [.. locomotive.EnumerateCoupled(Car.LogicalEnd.A)];
+            List<Car> consist = GetEffectiveConsistForDelivery(locomotive, out HashSet<string> liveCarIds);
             Vector3 locoPos = locomotive.LocationF.GetPosition();
 
             var groups = consist
@@ -921,7 +947,9 @@ namespace WaypointQueue.Services
                 string area = OpsController.Shared.ClosestAreaForGamePosition(refLoc.GetPosition())?.name ?? "";
                 string trackName = !string.IsNullOrEmpty(pos.DisplayName) ? pos.DisplayName : pos.Identifier;
                 float dist = Vector3.Distance(locoPos, refLoc.GetPosition());
-                int count = group.Count();
+                List<Car> groupCars = group.ToList();
+                int count = groupCars.Count;
+                int plannedCount = groupCars.Count(c => !liveCarIds.Contains(c.id));
 
                 // Check if all cars for this destination sit together at either end of the consist
                 bool matchesPos(Car c) => SmartSwitchingService.IsFreightOrPassengerCar(c)
@@ -947,10 +975,13 @@ namespace WaypointQueue.Services
                 string baseName = string.IsNullOrEmpty(area) || trackName.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
                     ? trackName
                     : $"{area} — {trackName}";
+                string plannedTag = plannedCount == 0
+                    ? ""
+                    : (plannedCount == count ? " [planned]" : $" [+{plannedCount} planned]");
                 string endTag = readyAtEnd ? "" : " [mid-train]";
                 string deadTag = isDeadEnd ? " [dead-end]" : "";
                 string occTag = isOccupied ? " [occupied]" : "";
-                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){endTag}{deadTag}{occTag}";
+                string display = $"{baseName} — {count} car{(count == 1 ? "" : "s")} ({RouteAdvisorService.FormatDistance(dist)}){plannedTag}{endTag}{deadTag}{occTag}";
 
                 options.Add(new WaybillDeliveryOption
                 {
@@ -962,6 +993,7 @@ namespace WaypointQueue.Services
                     TargetLocation = refLoc,
                     DistanceMeters = dist,
                     CarCount = count,
+                    PlannedCarCount = plannedCount,
                     ReadyAtEnd = readyAtEnd,
                     IsDeadEnd = isDeadEnd,
                     IsOccupied = isOccupied,

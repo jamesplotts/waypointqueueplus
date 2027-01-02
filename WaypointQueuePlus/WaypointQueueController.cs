@@ -254,12 +254,14 @@ namespace WaypointQueue
                 // Native cooperation: never interfere with an engine Conductor is actively driving.
                 if (ConductorBridge.IsActivelyConducted(entry.Locomotive))
                 {
+                    _stuckWatchdog?.ClearLoco(entry.Locomotive);
                     continue;
                 }
 
                 // Paused queues hold until resumed, unless the queue is already empty (clean up stale paused empty states).
                 if (entry.IsPaused)
                 {
+                    _stuckWatchdog?.ClearLoco(entry.Locomotive);
                     if (waypointList.Count > 0)
                     {
                         continue;
@@ -277,6 +279,7 @@ namespace WaypointQueue
 
                 if (!_autoEngineerService.IsInWaypointMode(ordersHelper))
                 {
+                    _stuckWatchdog?.ClearLoco(entry.Locomotive);
                     if (entry.UnresolvedWaypoint != null)
                     {
                         entry.UnresolvedWaypoint = null;
@@ -713,6 +716,7 @@ namespace WaypointQueue
 
             ModLocator.Loader.LogDebug($"Saving loco queue state after adding waypoint for loco id: {loco.id}");
             ModStateManager.Shared.SaveLocoWaypointState(loco.id, entry);
+            ConsistForecastService.InvalidateCache();
             ModLocator.Loader.Log($"Added waypoint for {waypoint.Locomotive.Ident} to {waypoint.Location} with coupling to {orderWaypoint.CoupleToCarId ?? "none"} on end {(waypoint.CoupleToCarEnd.HasValue ? waypoint.CoupleToCarEnd.Value : "null")} with arriving end {waypoint.ArrivingEnd} and body toward {waypoint.BodyToward}");
             RestartCoroutine();
         }
@@ -869,7 +873,26 @@ namespace WaypointQueue
             if (loco == null || option == null)
                 return;
 
-            DeliveryPlanResult plan = WaybillDeliveryService.PlanSmartDelivery(loco, option.PositionId, option.TrackName, option.Spans, option.TargetLocation);
+            bool allPlanned = option.PlannedCarCount >= option.CarCount && option.CarCount > 0;
+            DeliveryPlanResult plan;
+            if (allPlanned)
+            {
+                // Cars for this delivery are planned via earlier queued pickups/couplings and aren't
+                // coupled yet. Place the far-end track waypoint now; SendToFirstWaypoint will re-run
+                // PlanSmartDelivery live against the real consist when this step executes.
+                OrderWaypoint plannedOrder = WaybillDeliveryService.PlanDeliveryOrder(loco, option, out Location plannedTarget, out bool plannedPosed);
+                plan = new DeliveryPlanResult
+                {
+                    Order = plannedOrder,
+                    ResolvedTarget = plannedTarget,
+                    IsPosed = plannedPosed,
+                    DeliverCount = option.CarCount
+                };
+            }
+            else
+            {
+                plan = WaybillDeliveryService.PlanSmartDelivery(loco, option.PositionId, option.TrackName, option.Spans, option.TargetLocation);
+            }
             if (!plan.ResolvedTarget.IsValid)
                 return;
 
@@ -966,6 +989,7 @@ namespace WaypointQueue
             var orderWpt = new OrderWaypoint(Graph.LocationToString(option.TargetLocation.Clamped()), option.TargetCar.id);
             ManagedWaypoint waypoint = new ManagedWaypoint(loco, orderWpt)
             {
+                CoupleToCarEnd = option.TargetCarEnd,
                 StopAtWaypoint = true,
                 ConnectAirOnCouple = true,
                 ReleaseHandbrakesOnCouple = true,
@@ -1611,6 +1635,7 @@ namespace WaypointQueue
             {
                 state.UnresolvedWaypoint = null;
                 _conductorMeetService?.CancelYield(state.LocomotiveId);
+                _stuckWatchdog?.ClearLoco(state.Locomotive);
             }
 
             state.Waypoints.RemoveAt(index);
@@ -1627,11 +1652,13 @@ namespace WaypointQueue
 
             ModLocator.Loader.LogDebug($"Saving loco queue state after removing waypoint {waypoint.Id} for loco id: {waypoint.LocomotiveId}");
             ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+            ConsistForecastService.InvalidateCache();
         }
 
         public void SetPaused(string locoId, bool paused)
         {
             LocoWaypointState state = ModStateManager.Shared.GetLocoWaypointState(locoId);
+            _stuckWatchdog?.ClearLoco(state.Locomotive);
             if (paused)
             {
                 // Never persist an empty paused state: otherwise future waypoints added to this
@@ -1958,6 +1985,7 @@ namespace WaypointQueue
             _historyService?.Record(waypoint.LocomotiveId, waypoint, "Skipped");
             if (isActive && waypoint.Locomotive != null)
             {
+                _stuckWatchdog?.ClearLoco(waypoint.Locomotive);
                 _autoEngineerService.CancelActiveOrders(waypoint.Locomotive);
             }
             RemoveWaypoint(waypoint);
@@ -2138,6 +2166,7 @@ namespace WaypointQueue
 
             ModLocator.Loader.LogDebug($"Saving loco queue state after updating waypoint {waypoint.Id} for loco id: {waypoint.LocomotiveId}");
             ModStateManager.Shared.SaveLocoWaypointState(state.LocomotiveId, state);
+            ConsistForecastService.InvalidateCache();
         }
 
         internal void OnWaypointLocationAdjusted(ManagedWaypoint waypoint)
@@ -2288,6 +2317,12 @@ namespace WaypointQueue
         {
             state = ModStateManager.Shared.GetLocoWaypointState(state.LocomotiveId);
             if (state.Waypoints.Count == 0) return;
+
+            if (state.Locomotive != null)
+            {
+                _stuckWatchdog?.ClearLoco(state.Locomotive);
+                _carService.UpdateCarsForAE(state.Locomotive);
+            }
 
             ManagedWaypoint waypoint = state.Waypoints.First();
 
@@ -2540,7 +2575,18 @@ namespace WaypointQueue
                     }
                 }
 
-                if (waypoint.IsCoupling && waypoint.CoupleToCarEnd.HasValue && waypoint.TryResolveCoupleToCar(out _))
+                if (waypoint.IsCoupling && waypoint.TryResolveCoupleToCar(out Car coupleTarget)
+                    && SmartSwitchingService.TryPlanQueuedCoupleOrder(
+                        state.Locomotive,
+                        coupleTarget,
+                        waypoint.CoupleToCarEnd,
+                        waypoint.Location,
+                        arrivingEndToUse,
+                        out OrderWaypoint validatedCoupleOrder))
+                {
+                    orderWaypoint = validatedCoupleOrder;
+                }
+                else if (waypoint.IsCoupling && waypoint.CoupleToCarEnd.HasValue && waypoint.TryResolveCoupleToCar(out _))
                 {
                     orderWaypoint = PosedWaypoint.CoupleOrder(state.Locomotive, Graph.Shared.Current, waypoint.CoupleToCar, waypoint.CoupleToCarEnd.Value, arrivingEndToUse);
                 }

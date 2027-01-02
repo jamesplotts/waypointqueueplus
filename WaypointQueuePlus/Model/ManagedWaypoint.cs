@@ -140,7 +140,8 @@ namespace WaypointQueue
             ByOpsPositionStatus,
             ByLoadStatus,
             AllFrontCars,
-            AllRearCars
+            AllRearCars,
+            KeepCount
         }
 
         public enum ReconnectCutEnd
@@ -384,6 +385,8 @@ namespace WaypointQueue
 
         [JsonIgnore]
         public bool WillUncoupleByCount { get { return UncouplingMode == UncoupleMode.ByCount; } }
+        [JsonIgnore]
+        public bool WillUncoupleKeepCount { get { return UncouplingMode == UncoupleMode.KeepCount; } }
         [JsonIgnore]
         public bool WillUncoupleByDestination { get { return WillUncoupleByDestinationTrack || WillUncoupleByDestinationIndustry || WillUncoupleByDestinationArea; } }
         [JsonIgnore]

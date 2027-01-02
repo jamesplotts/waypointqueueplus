@@ -168,6 +168,9 @@ namespace WaypointQueue
                 case UncoupleMode.ByCount:
                     int n = waypoint.NumberOfCarsToCut;
                     return $"cut {n} car{(n == 1 ? "" : "s")}";
+                case UncoupleMode.KeepCount:
+                    int k = Math.Max(0, waypoint.NumberOfCarsToCut);
+                    return $"keep {k} car{(k == 1 ? "" : "s")}";
                 case UncoupleMode.ByDestinationTrack:
                 case UncoupleMode.ByDestinationIndustry:
                 case UncoupleMode.ByDestinationArea:
