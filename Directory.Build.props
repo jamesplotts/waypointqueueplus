@@ -9,7 +9,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <Version>0.9.8</Version>
+    <Version>0.9.9</Version>
     <GameManagedDir Condition="'$(GameManagedDir)' == ''">$(GameDir)/Railroader_Data/Managed</GameManagedDir>
   </PropertyGroup>
 

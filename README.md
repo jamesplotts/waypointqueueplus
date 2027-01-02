@@ -56,6 +56,10 @@ Based on [Waypoint Queue](https://github.com/PrinceOfPluto/WaypointQueue) by **P
 
 ## Changelog
 
+### 0.9.9 (2027-01-01)
+- **Fixed game camera zooming while scrolling long gear/dropdown menus:**
+  - Patched `GameInput.IsMouseOverGameWindow` so scroll-wheel input over open gear popup menus (`DropdownMenu`) or long dropdown lists (`TMP_Dropdown` / `ScrollRect`) that extend outside their parent window no longer zooms the Strategy or Fly camera while scrolling the menu.
+
 ### 0.9.8 (2027-01-01)
 - **Fixed track ghost, consist forecast strip, and cut preview orientation:**
   - `ConsistForecastService` now resolves `wp.PoseIndex` and `wp.LocomotiveFrontEnd` using the exact same rules as `SendToFirstWaypoint`, fixing reversed ghost previews and inverted queue-panel consist/cut orientation after a locomotive's logical front flips (e.g. after coupling, run-around, wye, or turntable).
